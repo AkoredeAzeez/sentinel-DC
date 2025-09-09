@@ -1,0 +1,16 @@
+input: "./samples/tailgating.mp4"
+yolo_weights: "yolov8n.pt"
+loiter:
+  time_seconds: 20
+  spatial_spread_px: 40
+sudden_movement:
+  vel_threshold_px_per_sec: 500
+tailgating:
+  entry_line: [[100, 720], [1180, 720]]  # line from (x1,y1) to (x2,y2)
+  time_window_sec: 2
+  distance_px: 80
+clustering:
+  radius_px: 120
+  group_size: 3
+  duration_sec: 8
+frame_rate_override: 0  # 0 means read from video

@@ -1,0 +1,57 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.pkl
+*.pyd
+*.so
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Jupyter / IPython
+.ipynb_checkpoints/
+
+# Logs and debug
+*.log
+logs/
+wandb/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# VSCode / IDE
+.vscode/
+.idea/
+
+# Build / dist
+build/
+dist/
+*.egg-info/
+
+# Model weights (YOLO, DeepSORT, etc.)
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.pb
+
+
+
+# Output / results
+outputs/
+results/
+runs/
+*.csv
+
+# Config backups
+*.yaml~
+*.json~
+
+# Checkpoints
+checkpoints/
