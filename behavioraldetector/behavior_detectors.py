@@ -806,8 +806,7 @@ if __name__ == "__main__":
         frame_width=640,
         frame_height=480
     )
-    
-    # Option 3: Set geofence points after initialization
+    # Assume first authorized with pre-defined geofence you can modify mode once we integrate hardware for access logs simulation
     cfg3 = get_geofence_assume_first_config()
     behavior_manager3 = BehaviorManager(cfg3, fps=30, mode="assume_first_authorized",video_source=0)
    
