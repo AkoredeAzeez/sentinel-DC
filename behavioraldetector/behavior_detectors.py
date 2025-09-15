@@ -1,4 +1,5 @@
 import numpy as np
+import cv2
 from collections import deque, defaultdict
 from utils import now_ts, dump_event
 import time
@@ -6,6 +7,8 @@ import math
 from dataclasses import dataclass
 from typing import List, Dict, Tuple, Optional
 from enum import Enum
+from geofence import Geofence
+from geofence.geofence1 import InteractivePolygonGeofence
 
 class EventType(Enum):
     VALID_ENTRY = "valid_entry"
@@ -13,10 +16,9 @@ class EventType(Enum):
     GROUP_TAILGATING = "group_tailgating"
     DOOR_HELD_OPEN = "door_held_open"
     FORCED_ENTRY = "forced_entry"
-    CARD_REJECTED_ENTRY = "card_rejected_entry"
     CLUSTERING = "clustering"
-    SYSTEM_ANOMALY = "system_anomaly"
-    FALSE_SWIPE = "false_swipe"
+    SUSPICIOUS_FOLLOWING = "suspicious_following"
+    GEOFENCE_BREACH = "geofence_breach"
 
 @dataclass
 class TailgateDetection:
@@ -26,275 +28,584 @@ class TailgateDetection:
     event_type: str
     track_ids: List[int]
     description: str
-    card_associated: bool = False
-
-@dataclass
-class CardSwipeEvent:
-    card_id: str
-    timestamp: float
-    is_valid: bool
-    track_id: Optional[int] = None
-    used: bool = False
 
 class BehaviorManager:
-    def __init__(self, cfg, fps):
+    def __init__(self, cfg, fps, mode="assume_first_authorized", video_source=None, 
+                 door_geofence_points=None, frame_width=640, frame_height=480):
+        """
+        Initialize BehaviorManager with geofence-based door detection
+        
+        Args:
+            cfg: Configuration dictionary
+            fps: Frames per second
+            mode: "assume_first_authorized" or "pure_proximity"
+            video_source: Video source for interactive geofence creation
+            door_geofence_points: Pre-defined door geofence points [(x1,y1), (x2,y2), ...]
+            frame_width: Frame width for geofence
+            frame_height: Frame height for geofence
+        """
         self.cfg = cfg
         self.fps = fps
+        self.mode = mode
+        self.frame_count = 0
+        self.video_source = video_source
+        
+        # Initialize door geofence
+        self.door_geofence = None
+        self.frame_width = frame_width
+        self.frame_height = frame_height
+        
+        if door_geofence_points:
+            # Use pre-defined geofence points
+            self.door_geofence = Geofence(frame_width, frame_height)
+            self.door_geofence.points = door_geofence_points
+            print(f"Door geofence initialized with {len(door_geofence_points)} points")
+        elif video_source:
+            # Create geofence interactively
+            self.setup_door_geofence_interactively()
+        else:
+            print("Warning: No door geofence defined. Falling back to Y-threshold method.")
         
         # Existing behavior tracking
-        self.positions = defaultdict(lambda: deque(maxlen=300))  # list of (x_center,y_center,ts)
+        self.positions = defaultdict(lambda: deque(maxlen=300))
         self.last_velocity = {}
         self.loiter_flags = set()
-        self.clustering_state = {}  # track groupings start times
+        self.clustering_state = {}
         
-        # ENHANCED TAILGATING DETECTION
-        self.tailgate_buffer = deque()  # store (track_id, ts, x,y)
-        self.card_swipes = []  # Enhanced card swipe tracking
-        self.tailgate_persons = {}  # track_id -> person data for tailgating
+        # GEOFENCE-BASED TAILGATING DETECTION
+        self.tailgate_buffer = deque()
+        self.tailgate_persons = {}
+        
+        # Legacy fallback parameters (if no geofence)
         self.door_threshold_y = cfg.get('tailgating', {}).get('door_threshold_y', 300)
         self.entry_zone_width = cfg.get('tailgating', {}).get('entry_zone_width', 200)
-        self.max_card_person_delay = cfg.get('tailgating', {}).get('max_card_person_delay', 3.0)
-        self.tailgating_distance_threshold = cfg.get('tailgating', {}).get('distance_threshold', 100.0)
-        self.tailgating_time_threshold = cfg.get('tailgating', {}).get('time_threshold', 1.5)
-        self.door_open_since = None
-        self.door_open_timeout = cfg.get('tailgating', {}).get('door_open_timeout', 10.0)
         
-        # Person proximity tracking for clustering analysis
+        # Tailgating detection parameters
+        self.tailgating_distance_threshold = cfg.get('tailgating', {}).get('distance_threshold', 120.0)
+        self.tailgating_time_threshold = cfg.get('tailgating', {}).get('time_threshold', 2.0)
+        self.door_open_since_frame = None
+        self.door_open_timeout = cfg.get('tailgating', {}).get('door_open_timeout', 8.0)
+        
+        # DOOR HELD OPEN ALERT INTERVAL CONTROL
+        self.door_alert_interval = cfg.get('tailgating', {}).get('door_alert_interval', 10.0)
+        self.last_door_alert_frame = None
+        
+        # Enhanced parameters for card-free detection
+        self.following_distance_threshold = cfg.get('tailgating', {}).get('following_distance', 150.0)
+        self.group_formation_time = cfg.get('tailgating', {}).get('group_formation_time', 3.0)
+        self.suspicious_gap_threshold = cfg.get('tailgating', {}).get('suspicious_gap', 1.0)
+        self.authorized_person_timeout = cfg.get('tailgating', {}).get('authorized_timeout', 5.0)
+        
+        # Person proximity tracking
         self.person_proximity_history = defaultdict(list)
         self.clustering_time_threshold = cfg.get('clustering', {}).get('time_threshold', 120.0)
+        
+        # Track authorized entries
+        self.recent_authorized_entries = deque()
+        
+        # Convert time-based thresholds to frame-based
+        self.tailgating_time_threshold_frames = int(self.tailgating_time_threshold * self.fps)
+        self.door_open_timeout_frames = int(self.door_open_timeout * self.fps)
+        self.group_formation_time_frames = int(self.group_formation_time * self.fps)
+        self.door_alert_interval_frames = int(self.door_alert_interval * self.fps)
+        
+        # Track people in door geofence
+        self.people_in_door_geofence = set()
+        self.people_geofence_history = defaultdict(list)  # Track entry/exit history
+
+    def setup_door_geofence_interactively(self):
+        """Setup door geofence interactively using the video source"""
+        if not self.video_source:
+            print("No video source provided for interactive geofence creation")
+            return False
+            
+        print("Setting up door geofence interactively...")
+        interactive_geofence = InteractivePolygonGeofence(
+            self.video_source, 
+            self.frame_width, 
+            self.frame_height
+        )
+        
+        if interactive_geofence.create_interactively():
+            self.door_geofence = interactive_geofence
+            print(f"Door geofence created successfully with {len(self.door_geofence.points)} points")
+            return True
+        else:
+            print("Failed to create door geofence interactively")
+            return False
+
+    def set_door_geofence_points(self, points: List[Tuple[int, int]]):
+        """Set door geofence points manually"""
+        if not self.door_geofence:
+            self.door_geofence = Geofence(self.frame_width, self.frame_height)
+        self.door_geofence.points = points
+        print(f"Door geofence updated with {len(points)} points")
+
+    def is_in_door_geofence(self, x: int, y: int) -> bool:
+        """Check if a point is inside the door geofence"""
+        if not self.door_geofence or not self.door_geofence.points:
+            # Fallback to Y-threshold method
+            return y > self.door_threshold_y
+        
+        return self.door_geofence.point_within((x, y))
 
     def center_from_tlbr(self, tlbr):
-        # tlbr assumed [top,left,bottom,right] or [y1,x1,y2,x2]
-        y1,x1,y2,x2 = tlbr
-        cx = int((x1+x2)/2)
-        cy = int((y1+y2)/2)
+        y1, x1, y2, x2 = tlbr
+        cx = int((x1 + x2) / 2)
+        cy = int((y1 + y2) / 2)
         return cx, cy
 
     def update_tracks(self, tracked_objs):
+        # Increment frame counter
+        self.frame_count += 1
         ts = now_ts()
+        
         for obj in tracked_objs:
             tid = obj["track_id"]
             tlbr = obj["tlbr"]
             cx, cy = self.center_from_tlbr(tlbr)
             self.positions[tid].append((cx, cy, ts))
             
-            # Update tailgating person tracking
-            self.update_tailgate_person(tid, cx, cy, ts, tlbr)
+            # Update tailgating person tracking with geofence-based data
+            self.update_tailgate_person_geofence(tid, cx, cy, self.frame_count, tlbr)
 
-    def update_tailgate_person(self, track_id, cx, cy, ts, tlbr):
-        """Update person data for enhanced tailgating detection"""
+    def update_tailgate_person_geofence(self, track_id, cx, cy, frame_num, tlbr):
+        """Update person data for geofence-based tailgating detection"""
+        is_in_door_zone = self.is_in_door_geofence(cx, cy)
+        
         if track_id not in self.tailgate_persons:
             self.tailgate_persons[track_id] = {
-                'first_seen': ts,
-                'last_seen': ts,
-                'center_history': [(cx, cy, ts)],
+                'first_seen_frame': frame_num,
+                'last_seen_frame': frame_num,
+                'center_history': [(cx, cy, frame_num)],
                 'crossed_threshold': False,
-                'associated_card': None,
                 'entry_authorized': False,
                 'is_entering': False,
                 'velocity': (0.0, 0.0),
-                'bbox': tlbr
+                'bbox': tlbr,
+                'entry_order_frame': None,
+                'following_someone': False,
+                'being_followed': False,
+                'in_door_geofence': is_in_door_zone,
+                'geofence_entry_frame': frame_num if is_in_door_zone else None
             }
         else:
             person = self.tailgate_persons[track_id]
-            person['last_seen'] = ts
-            person['center_history'].append((cx, cy, ts))
-            if len(person['center_history']) > 10:  # Keep last 10 positions
+            person['last_seen_frame'] = frame_num
+            person['center_history'].append((cx, cy, frame_num))
+            if len(person['center_history']) > 10:
                 person['center_history'].pop(0)
             
-            # Calculate velocity
+            # Calculate velocity (frame-based)
             if len(person['center_history']) >= 2:
-                prev_x, prev_y, prev_ts = person['center_history'][-2]
-                dt = max(0.001, ts - prev_ts)
-                person['velocity'] = ((cx - prev_x) / dt, (cy - prev_y) / dt)
+                prev_x, prev_y, prev_frame = person['center_history'][-2]
+                frame_diff = max(1, frame_num - prev_frame)
+                person['velocity'] = ((cx - prev_x) / frame_diff, (cy - prev_y) / frame_diff)
             
-            # Check threshold crossing
-            if not person['crossed_threshold'] and cy > self.door_threshold_y:
+            # Handle geofence entry/exit
+            was_in_geofence = person['in_door_geofence']
+            person['in_door_geofence'] = is_in_door_zone
+            
+            # Check for geofence entry (crossing into door area)
+            if not was_in_geofence and is_in_door_zone:
+                person['geofence_entry_frame'] = frame_num
                 person['crossed_threshold'] = True
-                person['is_entering'] = person['velocity'][1] > 0  # Moving down is entering
+                person['entry_order_frame'] = frame_num
+                
+                # Determine entry direction based on velocity
+                person['is_entering'] = abs(person['velocity'][0]) > abs(person['velocity'][1]) or person['velocity'][1] > 0
+                
+                print(f"Person {track_id} entered door geofence at frame {frame_num}")
+            
+            # Track geofence history
+            self.people_geofence_history[track_id].append({
+                'frame': frame_num,
+                'in_geofence': is_in_door_zone,
+                'position': (cx, cy)
+            })
+            
+            # Keep only recent history
+            if len(self.people_geofence_history[track_id]) > 30:
+                self.people_geofence_history[track_id].pop(0)
             
             person['bbox'] = tlbr
 
-    def add_card_swipe(self, card_id: str, is_valid: bool, timestamp: Optional[float] = None):
-        """Add a card swipe event for tailgating analysis"""
-        if timestamp is None:
-            timestamp = now_ts()
-        
-        swipe = CardSwipeEvent(
-            card_id=card_id,
-            timestamp=timestamp,
-            is_valid=is_valid
-        )
-        self.card_swipes.append(swipe)
-        
-        # Clean old swipes (keep last 30 seconds)
-        current_time = now_ts()
-        self.card_swipes = [s for s in self.card_swipes 
-                           if current_time - s.timestamp < 30]
-
-    def associate_card_with_person(self, card_swipe: CardSwipeEvent) -> Optional[int]:
-        """Associate card swipe with person based on timing"""
-        current_time = now_ts()
-        
-        candidates = []
-        for track_id, person in self.tailgate_persons.items():
-            time_diff = abs(person['last_seen'] - card_swipe.timestamp)
-            if (time_diff <= self.max_card_person_delay and 
-                person['crossed_threshold'] and 
-                person['associated_card'] is None):
-                candidates.append((track_id, time_diff))
-        
-        if not candidates:
-            return None
-        
-        # Return person with smallest time difference
-        candidates.sort(key=lambda x: x[1])
-        best_track_id = candidates[0][0]
-        
-        # Associate
-        self.tailgate_persons[best_track_id]['associated_card'] = card_swipe.card_id
-        self.tailgate_persons[best_track_id]['entry_authorized'] = card_swipe.is_valid
-        card_swipe.track_id = best_track_id
-        card_swipe.used = True
-        
-        return best_track_id
+        # Update global tracking of people in door geofence
+        if is_in_door_zone:
+            self.people_in_door_geofence.add(track_id)
+        else:
+            self.people_in_door_geofence.discard(track_id)
 
     def calculate_distance(self, point1: Tuple[float, float], point2: Tuple[float, float]) -> float:
         """Calculate Euclidean distance between two points"""
         return math.sqrt((point1[0] - point2[0])**2 + (point1[1] - point2[1])**2)
 
-    def detect_enhanced_tailgating(self) -> List[TailgateDetection]:
-        """Enhanced tailgating detection with comprehensive scenario coverage"""
-        detections = []
-        current_time = now_ts()
+    def detect_following_behavior(self) -> List[Tuple[int, int, float]]:
+        """
+        Detect when one person is following another closely in the geofence
+        Returns list of (follower_id, leader_id, confidence)
+        """
+        following_pairs = []
+        current_frame = self.frame_count
         
-        # Get recent card swipes
-        recent_swipes = [swipe for swipe in self.card_swipes 
-                        if current_time - swipe.timestamp < self.max_card_person_delay]
-        
-        # Get people who crossed threshold recently
-        threshold_crossers = [
+        # Get people who entered the geofence recently
+        recent_entrants = [
             (tid, person) for tid, person in self.tailgate_persons.items()
-            if (person['crossed_threshold'] and 
-                person['is_entering'] and 
-                current_time - person['last_seen'] < 5.0)  # Recent crossers
+            if (person.get('geofence_entry_frame') and 
+                current_frame - person['geofence_entry_frame'] < self.group_formation_time_frames)
         ]
         
-        if not threshold_crossers:
-            return detections
+        if len(recent_entrants) < 2:
+            return following_pairs
         
-        entering_people = threshold_crossers
+        # Sort by geofence entry order
+        recent_entrants.sort(key=lambda x: x[1]['geofence_entry_frame'])
         
-        # Scenario 1: Single valid entry
-        if len(entering_people) == 1 and len(recent_swipes) == 1:
-            tid, person = entering_people[0]
-            swipe = recent_swipes[0]
-            if swipe.is_valid and self.associate_card_with_person(swipe):
-                detections.append(TailgateDetection(
-                    is_tailgating=False,
-                    confidence=0.95,
-                    event_type="valid_entry",
-                    track_ids=[tid],
-                    description="Valid single person entry",
-                    card_associated=True
-                ))
-        
-        # Scenarios 2-9: Multiple people scenarios
-        elif len(entering_people) > 1:
-            valid_swipes = [s for s in recent_swipes if s.is_valid and not s.used]
+        for i in range(1, len(recent_entrants)):
+            follower_id, follower = recent_entrants[i]
+            leader_id, leader = recent_entrants[i-1]
             
-            if len(valid_swipes) < len(entering_people):
-                # Not enough valid cards - TAILGATING DETECTED
-                authorized_count = len(valid_swipes)
-                unauthorized_count = len(entering_people) - authorized_count
+            # Check if follower is close to leader
+            if (follower['center_history'] and leader['center_history']):
+                follower_pos = follower['center_history'][-1][:2]
+                leader_pos = leader['center_history'][-1][:2]
+                distance = self.calculate_distance(follower_pos, leader_pos)
                 
-                # Associate available cards
-                for swipe in valid_swipes:
-                    self.associate_card_with_person(swipe)
+                # Check timing (how quickly did follower follow leader)
+                time_gap_frames = follower['geofence_entry_frame'] - leader['geofence_entry_frame']
+                time_gap_seconds = time_gap_frames / self.fps
                 
-                # Check for close following (proximity-based tailgating)
-                close_followers = []
-                people_list = [person for _, person in entering_people]
+                # Calculate confidence based on distance and timing
+                distance_score = max(0, 1 - (distance / self.following_distance_threshold))
+                timing_score = max(0, 1 - (time_gap_seconds / self.tailgating_time_threshold))
+                confidence = (distance_score * 0.6 + timing_score * 0.4)
                 
-                for i in range(len(people_list)):
-                    for j in range(i + 1, len(people_list)):
-                        person_a = people_list[i]
-                        person_b = people_list[j]
-                        
-                        if person_a['center_history'] and person_b['center_history']:
-                            center_a = person_a['center_history'][-1][:2]
-                            center_b = person_b['center_history'][-1][:2]
-                            distance = self.calculate_distance(center_a, center_b)
-                            
-                            time_gap = abs(person_a['last_seen'] - person_b['last_seen'])
-                            
-                            if (distance < self.tailgating_distance_threshold and 
-                                time_gap < self.tailgating_time_threshold):
-                                if not person_a.get('entry_authorized', False):
-                                    close_followers.append(entering_people[i][0])
-                                if not person_b.get('entry_authorized', False):
-                                    close_followers.append(entering_people[j][0])
-                
-                event_type = "group_tailgating" if unauthorized_count > 1 else "tailgating"
-                confidence = 0.9 if close_followers else 0.7
-                
-                detections.append(TailgateDetection(
-                    is_tailgating=True,
-                    confidence=confidence,
-                    event_type=event_type,
-                    track_ids=[tid for tid, _ in entering_people],
-                    description=f"Tailgating: {len(entering_people)} people entered with only {authorized_count} valid cards"
-                ))
+                if confidence > 0.5:
+                    following_pairs.append((follower_id, leader_id, confidence))
         
-        # Card rejected but person enters
-        rejected_swipes = [s for s in recent_swipes if not s.is_valid]
-        if rejected_swipes and entering_people:
-            for tid, person in entering_people:
-                if not person.get('entry_authorized', False):
+        return following_pairs
+
+    def detect_enhanced_tailgating(self) -> List[TailgateDetection]:
+        """Enhanced tailgating detection using geofence instead of Y-threshold"""
+        detections = []
+        current_frame = self.frame_count
+        
+        # DOOR HELD OPEN DETECTION (using geofence)
+        people_in_door = list(self.people_in_door_geofence)
+        
+        if len(people_in_door) > 0:
+            if self.door_open_since_frame is None:
+                self.door_open_since_frame = current_frame
+                self.last_door_alert_frame = None
+            
+            # Check if door has been open long enough
+            door_open_duration_frames = current_frame - self.door_open_since_frame
+            door_open_duration_seconds = door_open_duration_frames / self.fps
+           
+            if door_open_duration_frames >= self.door_open_timeout_frames:
+                should_alert = (self.last_door_alert_frame is None or 
+                              (current_frame - self.last_door_alert_frame) >= self.door_alert_interval_frames)
+                
+                if should_alert:
                     detections.append(TailgateDetection(
                         is_tailgating=True,
-                        confidence=0.85,
-                        event_type="card_rejected_entry",
-                        track_ids=[tid],
-                        description="Person entered after card rejection"
+                        confidence=0.7,
+                        event_type="door_held_open",
+                        track_ids=people_in_door,
+                        description=f"Door geofence occupied for {door_open_duration_seconds:.1f} seconds"
                     ))
-        
-        # False swipe detection (card without person)
-        for swipe in recent_swipes:
-            if not swipe.used and swipe.track_id is None:
-                if self.associate_card_with_person(swipe) is None:
-                    detections.append(TailgateDetection(
-                        is_tailgating=True,
-                        confidence=0.6,
-                        event_type="false_swipe",
-                        track_ids=[],
-                        description="Card swipe detected without corresponding person"
-                    ))
-        
-        # Door held open detection
-        if len(threshold_crossers) > 0:
-            if self.door_open_since is None:
-                self.door_open_since = current_time
-            elif current_time - self.door_open_since > self.door_open_timeout:
-                detections.append(TailgateDetection(
-                    is_tailgating=True,
-                    confidence=0.7,
-                    event_type="door_held_open",
-                    track_ids=[tid for tid, _ in threshold_crossers],
-                    description=f"Door held open for {current_time - self.door_open_since:.1f} seconds"
-                ))
+                    self.last_door_alert_frame = current_frame
         else:
-            self.door_open_since = None
+            # Door is clear, reset timers
+            self.door_open_since_frame = None
+            self.last_door_alert_frame = None
+        
+        # GEOFENCE-BASED TAILGATING DETECTION
+        # Check people currently in door geofence
+        current_in_geofence = [
+            (tid, person) for tid, person in self.tailgate_persons.items()
+            if person.get('in_door_geofence', False) and 
+               current_frame - person['last_seen_frame'] < (2.0 * self.fps)
+        ]
+        
+        # Also check recent entrants to geofence
+        recent_geofence_entrants = [
+            (tid, person) for tid, person in self.tailgate_persons.items()
+            if (person.get('geofence_entry_frame') and 
+                current_frame - person['geofence_entry_frame'] < self.group_formation_time_frames)
+        ]
+        
+        # Combine for comprehensive analysis
+        all_relevant_dict = {}
+        for tid, person in current_in_geofence:
+            all_relevant_dict[tid] = person
+        for tid, person in recent_geofence_entrants:
+            all_relevant_dict[tid] = person
+        
+        all_relevant = list(all_relevant_dict.items())
+        
+        if len(all_relevant) >= 2:
+            # Sort by geofence entry order
+            all_relevant.sort(key=lambda x: x[1].get('geofence_entry_frame', x[1]['first_seen_frame']))
+            
+            # Check each pair for tailgating
+            for i in range(1, len(all_relevant)):
+                leader_tid, leader = all_relevant[i-1]
+                follower_tid, follower = all_relevant[i]
+                
+                # Calculate frame gap for geofence entry
+                leader_frame = leader.get('geofence_entry_frame', leader['first_seen_frame'])
+                follower_frame = follower.get('geofence_entry_frame', follower['first_seen_frame'])
+                frame_gap = follower_frame - leader_frame
+                time_gap_seconds = frame_gap / self.fps
+                
+                # Only check if they're close enough in time
+                if frame_gap <= self.tailgating_time_threshold_frames:
+                    # Calculate current distance between them
+                    if leader['center_history'] and follower['center_history']:
+                        leader_pos = leader['center_history'][-1][:2]
+                        follower_pos = follower['center_history'][-1][:2]
+                        distance = self.calculate_distance(leader_pos, follower_pos)
+                        
+                        # Check if this meets tailgating criteria
+                        distance_violation = distance <= self.tailgating_distance_threshold
+                        
+                        if distance_violation:
+                            confidence = 0.8 if (frame_gap < self.fps and distance < 80.0) else 0.6
+                            
+                            detections.append(TailgateDetection(
+                                is_tailgating=True,
+                                confidence=confidence,
+                                event_type="tailgating",
+                                track_ids=[follower_tid],
+                                description=f"Geofence tailgating: {time_gap_seconds:.1f}s gap, {distance:.0f}px from person {leader_tid}"
+                            ))
+        
+        # Choose detection method based on mode for additional detection
+        if self.mode == "assume_first_authorized":
+            detections.extend(self.assume_first_authorized_detection())
+        else:  # pure_proximity
+            detections.extend(self.pure_proximity_detection())
         
         # Clean up old person data
+        cleanup_frame_threshold = 15.0 * self.fps
         self.tailgate_persons = {
             tid: person for tid, person in self.tailgate_persons.items()
-            if current_time - person['last_seen'] < 10.0
+            if current_frame - person['last_seen_frame'] < cleanup_frame_threshold
+        }
+        
+        # Clean up geofence tracking
+        self.people_in_door_geofence = {
+            tid for tid in self.people_in_door_geofence 
+            if tid in self.tailgate_persons
         }
         
         return detections
 
-    # EXISTING METHODS (unchanged)
+    def assume_first_authorized_detection(self) -> List[TailgateDetection]:
+        """
+        Mode 1: Assume first person in geofence has valid access
+        Subsequent people following closely are potential tailgaters
+        """
+        detections = []
+        current_frame = self.frame_count
+        
+        # Clean up old authorized entries
+        authorized_timeout_frames = int(self.authorized_person_timeout * self.fps)
+        self.recent_authorized_entries = deque([
+            (tid, frame) for tid, frame in self.recent_authorized_entries
+            if current_frame - frame < authorized_timeout_frames
+        ])
+        
+        # Get people who entered geofence recently
+        geofence_entrants = [
+            (tid, person) for tid, person in self.tailgate_persons.items()
+            if (person.get('geofence_entry_frame') and 
+                person.get('is_entering', False) and
+                current_frame - person['geofence_entry_frame'] < self.group_formation_time_frames)
+        ]
+        
+        if not geofence_entrants:
+            return detections
+        
+        # Sort by geofence entry order
+        geofence_entrants.sort(key=lambda x: x[1]['geofence_entry_frame'])
+        
+        # Check if there's a recent authorized person nearby
+        has_recent_authorized = len(self.recent_authorized_entries) > 0
+        
+        if len(geofence_entrants) == 1 and not has_recent_authorized:
+            # Single person entering geofence = assumed authorized
+            tid, person = geofence_entrants[0]
+            self.recent_authorized_entries.append((tid, person['geofence_entry_frame']))
+            person['entry_authorized'] = True
+            
+            detections.append(TailgateDetection(
+                is_tailgating=False,
+                confidence=0.8,
+                event_type="valid_entry",
+                track_ids=[tid],
+                description="Single person geofence entry - assumed authorized"
+            ))
+            
+        elif len(geofence_entrants) > 1:
+            # Multiple people - first one is authorized, others are potential tailgaters
+            first_person_id, first_person = geofence_entrants[0]
+            
+            if not has_recent_authorized:
+                # First person is assumed authorized
+                self.recent_authorized_entries.append((first_person_id, first_person['geofence_entry_frame']))
+                first_person['entry_authorized'] = True
+            
+            # Check following behavior for subsequent people
+            following_pairs = self.detect_following_behavior()
+            
+            tailgaters = []
+            for follower_id, leader_id, confidence in following_pairs:
+                # Check if leader is authorized
+                leader_authorized = (self.tailgate_persons[leader_id].get('entry_authorized', False) or
+                                   any(aid == leader_id for aid, _ in self.recent_authorized_entries))
+                
+                if leader_authorized and confidence > 0.6:
+                    tailgaters.append(follower_id)
+            
+            if tailgaters:
+                event_type = "group_tailgating" if len(tailgaters) > 1 else "tailgating"
+                detections.append(TailgateDetection(
+                    is_tailgating=True,
+                    confidence=0.8,
+                    event_type=event_type,
+                    track_ids=tailgaters,
+                    description=f"Geofence tailgating: {len(tailgaters)} people following authorized person"
+                ))
+        
+        return detections
+
+    def pure_proximity_detection(self) -> List[TailgateDetection]:
+        """
+        Mode 2: Pure proximity-based detection using geofence without assuming authorization
+        """
+        detections = []
+        current_frame = self.frame_count
+        
+        # Get recent geofence entrants
+        recent_entrants = [
+            (tid, person) for tid, person in self.tailgate_persons.items()
+            if (person.get('geofence_entry_frame') and 
+                current_frame - person['geofence_entry_frame'] < self.group_formation_time_frames)
+        ]
+        
+        if len(recent_entrants) < 2:
+            return detections
+        
+        # Detect close following in geofence
+        following_pairs = self.detect_following_behavior()
+        
+        if following_pairs:
+            # Group followers and leaders
+            all_involved = set()
+            for follower_id, leader_id, confidence in following_pairs:
+                all_involved.add(follower_id)
+                all_involved.add(leader_id)
+            
+            # Check for tight groupings within geofence
+            tight_groups = []
+            people_positions = {}
+            
+            for tid, person in recent_entrants:
+                if person['center_history']:
+                    people_positions[tid] = person['center_history'][-1][:2]
+            
+            # Find clusters of people in geofence
+            processed = set()
+            for tid in people_positions:
+                if tid in processed:
+                    continue
+                
+                cluster = [tid]
+                pos = people_positions[tid]
+                
+                for other_tid in people_positions:
+                    if other_tid != tid and other_tid not in processed:
+                        other_pos = people_positions[other_tid]
+                        distance = self.calculate_distance(pos, other_pos)
+                        
+                        if distance < self.tailgating_distance_threshold:
+                            cluster.append(other_tid)
+                
+                if len(cluster) > 1:
+                    tight_groups.append(cluster)
+                    processed.update(cluster)
+            
+            # Generate detections based on patterns
+            for group in tight_groups:
+                if len(group) >= 3:
+                    detections.append(TailgateDetection(
+                        is_tailgating=True,
+                        confidence=0.7,
+                        event_type="group_tailgating",
+                        track_ids=group,
+                        description=f"Suspicious geofence group entry: {len(group)} people in tight formation"
+                    ))
+                elif len(group) == 2:
+                    # Check timing for pairs
+                    tid1, tid2 = group
+                    person1 = self.tailgate_persons[tid1]
+                    person2 = self.tailgate_persons[tid2]
+                    
+                    frame1 = person1.get('geofence_entry_frame', 0)
+                    frame2 = person2.get('geofence_entry_frame', 0)
+                    time_gap_frames = abs(frame1 - frame2)
+                    time_gap_seconds = time_gap_frames / self.fps
+                    
+                    if time_gap_seconds < self.suspicious_gap_threshold:
+                        detections.append(TailgateDetection(
+                            is_tailgating=True,
+                            confidence=0.6,
+                            event_type="suspicious_following",
+                            track_ids=group,
+                            description=f"Suspicious geofence following: {time_gap_seconds:.1f}s gap"
+                        ))
+        
+        return detections
+
+    def register_entry_line(self, tid):
+        """
+        Enhanced geofence-based entry line registration
+        """
+        ts = now_ts()
+        if self.tailgate_persons.get(tid):
+            cx, cy = self.tailgate_persons[tid]['center_history'][-1][:2]
+        else:
+            if self.positions[tid]:
+                cx, cy = self.positions[tid][-1][:2]
+            else:
+                cx, cy = 0, 0
+        
+        self.tailgate_buffer.append((tid, ts, cx, cy))
+        
+        # Clean old entries
+        window = self.cfg['tailgating'].get('time_window_sec', 5.0)
+        while self.tailgate_buffer and (ts - self.tailgate_buffer[0][1] > window):
+            self.tailgate_buffer.popleft()
+        
+        # Run enhanced geofence-based tailgating detection
+        tailgate_detections = self.detect_enhanced_tailgating()
+        
+        # Return results in original format for backward compatibility
+        if tailgate_detections:
+            for detection in tailgate_detections:
+                if tid in detection.track_ids and detection.is_tailgating:
+                    return True, detection.track_ids
+        
+        # Fallback to simple logic
+        tids = {x[0] for x in self.tailgate_buffer}
+        if len(tids) >= 2:
+            return True, list(tids)
+        
+        return False, []
+
+    # Keep all existing methods (check_loitering, check_sudden, check_clustering, analyze)
     def check_loitering(self, tid):
         history = self.positions[tid]
         if len(history) < 2: return False
@@ -320,49 +631,7 @@ class BehaviorManager:
             return True
         return False
 
-    # ENHANCED TAILGATING (replaces simple register_entry_line)
-    def register_entry_line(self, tid):
-        """
-        Enhanced version of entry line registration with comprehensive tailgating detection
-        This replaces the simple rule-based approach
-        """
-        # Add to buffer for backward compatibility
-        ts = now_ts()
-        if self.tailgate_persons.get(tid):
-            cx, cy = self.tailgate_persons[tid]['center_history'][-1][:2]
-        else:
-            # Fallback if person not in enhanced tracking
-            if self.positions[tid]:
-                cx, cy = self.positions[tid][-1][:2]
-            else:
-                cx, cy = 0, 0
-        
-        self.tailgate_buffer.append((tid, ts, cx, cy))
-        
-        # Clean old entries
-        window = self.cfg['tailgating']['time_window_sec']
-        while self.tailgate_buffer and (ts - self.tailgate_buffer[0][1] > window):
-            self.tailgate_buffer.popleft()
-        
-        # Run enhanced tailgating detection
-        tailgate_detections = self.detect_enhanced_tailgating()
-        
-        # Return results in original format for backward compatibility
-        if tailgate_detections:
-            # Find if this track_id is involved in any tailgating
-            for detection in tailgate_detections:
-                if tid in detection.track_ids and detection.is_tailgating:
-                    return True, detection.track_ids
-        
-        # Fallback to simple logic if no enhanced detection
-        tids = {x[0] for x in self.tailgate_buffer}
-        if len(tids) >= 2:
-            return True, list(tids)
-        
-        return False, []
-
     def check_clustering(self):
-        # Enhanced clustering with time-based analysis
         pts = []
         tids = []
         ts = now_ts()
@@ -389,7 +658,6 @@ class BehaviorManager:
                 groups.append(group)
                 used.update(group)
         
-        # Enhanced clustering analysis with proximity history
         events = []
         for g in groups:
             key = tuple(sorted(g))
@@ -398,23 +666,7 @@ class BehaviorManager:
             else:
                 if ts - self.clustering_state[key] >= self.cfg['clustering']['duration_sec']:
                     events.append(g)
-            
-            # Track proximity history for advanced analysis
-            if len(g) >= 2:
-                for i in range(len(g)):
-                    for j in range(i + 1, len(g)):
-                        pair_key = tuple(sorted([g[i], g[j]]))
-                        if pair_key in self.person_proximity_history:
-                            distance = np.linalg.norm(pts[tids.index(g[i])] - pts[tids.index(g[j])])
-                            self.person_proximity_history[pair_key].append((ts, distance))
-                            
-                            # Keep only recent history
-                            self.person_proximity_history[pair_key] = [
-                                (t, d) for t, d in self.person_proximity_history[pair_key]
-                                if ts - t < self.clustering_time_threshold + 10
-                            ]
         
-        # cleanup groups that dispersed
         old_keys = list(self.clustering_state.keys())
         for k in old_keys:
             if not any(set(k).issubset(set(g)) for g in groups):
@@ -423,7 +675,7 @@ class BehaviorManager:
         return events
 
     def analyze(self, tracked_objs):
-        """Main analysis method - enhanced with advanced tailgating detection"""
+        """Main analysis method with geofence-based tailgating detection"""
         self.update_tracks(tracked_objs)
         events = []
         
@@ -442,7 +694,7 @@ class BehaviorManager:
                 dump_event(ev)
                 events.append(ev)
 
-        # Enhanced clustering analysis
+        # Clustering analysis
         cluster_events = self.check_clustering()
         if cluster_events:
             for g in cluster_events:
@@ -450,10 +702,10 @@ class BehaviorManager:
                 dump_event(ev)
                 events.append(ev)
 
-        # Enhanced tailgating analysis (automatic detection)
+        # Geofence-based tailgating analysis
         tailgate_detections = self.detect_enhanced_tailgating()
         for detection in tailgate_detections:
-            if detection.is_tailgating:  # Only report actual tailgating events
+            if detection.is_tailgating or self.mode == "assume_first_authorized":
                 ev = {
                     "type": detection.event_type,
                     "track_ids" if len(detection.track_ids) > 1 else "track_id": detection.track_ids if len(detection.track_ids) > 1 else detection.track_ids[0] if detection.track_ids else None,
@@ -466,25 +718,116 @@ class BehaviorManager:
 
         return events
 
-    # Utility method for external card reader integration
-    def handle_card_event(self, card_id: str, is_valid: bool):
-        """Handle card swipe events from external card reader"""
-        self.add_card_swipe(card_id, is_valid)
+    def get_door_geofence_visualization(self, frame):
+        """Draw the door geofence on a frame for visualization"""
+        if not self.door_geofence or not self.door_geofence.points:
+            return frame
         
-        # Immediately check for tailgating after card event
-        detections = self.detect_enhanced_tailgating()
-        events = []
+        # Use the geofence's built-in draw method
+        self.door_geofence.draw_geofence(frame)
         
-        for detection in detections:
-            ev = {
-                "type": detection.event_type,
-                "track_ids" if len(detection.track_ids) > 1 else "track_id": detection.track_ids if len(detection.track_ids) > 1 else detection.track_ids[0] if detection.track_ids else None,
-                "confidence": detection.confidence,
-                "description": detection.description,
-                "card_id": card_id,
-                "ts": now_ts()
-            }
-            dump_event(ev)
-            events.append(ev)
+        # Add door zone label
+        if len(self.door_geofence.points) > 0:
+            center_x = int(np.mean([p[0] for p in self.door_geofence.points]))
+            center_y = int(np.mean([p[1] for p in self.door_geofence.points]))
+            cv2.putText(frame, "DOOR ZONE", (center_x - 40, center_y), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         
-        return events
+        return frame
+
+    def get_geofence_status(self):
+        """Get current status of people in door geofence"""
+        return {
+            'people_in_door_geofence': list(self.people_in_door_geofence),
+            'door_open_since_frame': self.door_open_since_frame,
+            'door_open_duration_seconds': (
+                (self.frame_count - self.door_open_since_frame) / self.fps 
+                if self.door_open_since_frame else 0
+            ),
+            'geofence_defined': self.door_geofence is not None and self.door_geofence.points is not None,
+            'total_tracked_people': len(self.tailgate_persons)
+        }
+
+
+# Enhanced configuration functions for geofence-based detection
+def get_geofence_assume_first_config():
+    """Configuration optimized for geofence-based assume_first_authorized mode"""
+    return {
+        'tailgating': {
+            'distance_threshold': 120.0,         # Distance between people for tailgating
+            'time_threshold': 2.0,               # Time window for tailgating detection
+            'following_distance': 150.0,         # Distance for following detection
+            'group_formation_time': 4.0,         # Time window for group formation
+            'suspicious_gap': 1.5,               # Suspicious timing gap
+            'authorized_timeout': 6.0,           # How long authorization lasts
+            'door_open_timeout': 10.0,           # When to start door held open alerts
+            'door_alert_interval': 10.0,         # Interval between door alerts
+            'time_window_sec': 5.0               # General time window for detection
+        },
+        'clustering': {
+            'group_size': 2,
+            'radius_px': 100,
+            'duration_sec': 3.0,
+            'time_threshold': 120.0
+        },
+        'loiter': {'time_seconds': 10, 'spatial_spread_px': 50},
+        'sudden_movement': {'vel_threshold_px_per_sec': 200}
+    }
+
+def get_geofence_pure_proximity_config():
+    """Configuration optimized for geofence-based pure_proximity mode"""
+    return {
+        'tailgating': {
+            'distance_threshold': 100.0,         # Stricter distance for geofence
+            'time_threshold': 1.5,               # Stricter timing
+            'following_distance': 120.0,         # Tighter following detection in geofence
+            'group_formation_time': 3.0,         # Shorter group window
+            'suspicious_gap': 1.0,               # More sensitive to timing
+            'door_open_timeout': 8.0,            # When to start door alerts
+            'door_alert_interval': 10.0,         # Interval between door alerts
+            'time_window_sec': 4.0
+        },
+        'clustering': {
+            'group_size': 2,
+            'radius_px': 80,
+            'duration_sec': 2.0,
+            'time_threshold': 120.0
+        },
+        'loiter': {'time_seconds': 10, 'spatial_spread_px': 50},
+        'sudden_movement': {'vel_threshold_px_per_sec': 200}
+    }
+
+# Example usage with geofence integration
+if __name__ == "__main__":
+    import cv2
+    
+    # Option 1: Create geofence interactively
+    cfg1 = get_geofence_assume_first_config()
+    behavior_manager1 = BehaviorManager(
+        cfg1, 
+        fps=30, 
+        mode="assume_first_authorized",
+        video_source=0,  # Webcam for interactive creation
+        frame_width=640, 
+        frame_height=480
+    )
+    
+    # Option 2: Use pre-defined geofence points
+    door_points = [(100, 200), (300, 200), (300, 400), (100, 400)]  # Rectangle
+    cfg2 = get_geofence_pure_proximity_config()
+    behavior_manager2 = BehaviorManager(
+        cfg2,
+        fps=30,
+        mode="pure_proximity",
+        door_geofence_points=door_points,
+        frame_width=640,
+        frame_height=480
+    )
+    
+    # Option 3: Set geofence points after initialization
+    cfg3 = get_geofence_assume_first_config()
+    behavior_manager3 = BehaviorManager(cfg3, fps=30, mode="assume_first_authorized",video_source=0)
+   
+    
+    print("Geofence-based BehaviorManager examples initialized!")
+    print("Status:", behavior_manager2.get_geofence_status())
