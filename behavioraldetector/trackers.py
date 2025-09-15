@@ -2,7 +2,7 @@
 from deep_sort_realtime.deepsort_tracker import DeepSort
 
 class TrackerWrapper:
-    def __init__(self, max_age=30):
+    def __init__(self, max_age=300):
         # initialize tracker; tune as needed
         self.tracker = DeepSort(max_age=max_age)
 
