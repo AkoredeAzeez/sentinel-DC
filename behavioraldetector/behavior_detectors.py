@@ -30,6 +30,21 @@ class TailgateDetection:
     description: str
 
 class BehaviorManager:
+    # --- Tailgating state tracking ---
+    def reset_door_state(self):
+        self.door_was_closed = True
+        self.authorized_id = None
+        self.unauthorized_ids = set()
+        self.last_door_closed_frame = self.frame_count
+
+    def update_door_state(self):
+        # Called every frame after update_tracks
+        # If geofence is empty, reset state
+        if not self.people_in_door_geofence:
+            if not getattr(self, 'door_was_closed', True):
+                self.reset_door_state()
+        else:
+            self.door_was_closed = False
     def __init__(self, cfg, fps, mode="assume_first_authorized", video_source=None, 
                  door_geofence_points=None, frame_width=640, frame_height=480):
         """
@@ -159,15 +174,15 @@ class BehaviorManager:
         # Increment frame counter
         self.frame_count += 1
         ts = now_ts()
-        
         for obj in tracked_objs:
             tid = obj["track_id"]
             tlbr = obj["tlbr"]
             cx, cy = self.center_from_tlbr(tlbr)
             self.positions[tid].append((cx, cy, ts))
-            
             # Update tailgating person tracking with geofence-based data
             self.update_tailgate_person_geofence(tid, cx, cy, self.frame_count, tlbr)
+        # --- Door state update ---
+        self.update_door_state()
 
     def update_tailgate_person_geofence(self, track_id, cx, cy, frame_num, tlbr):
         """Update person data for geofence-based tailgating detection"""
@@ -404,81 +419,49 @@ class BehaviorManager:
 
     def assume_first_authorized_detection(self) -> List[TailgateDetection]:
         """
-        Mode 1: Assume first person in geofence has valid access
-        Subsequent people following closely are potential tailgaters
+        Custom: Only authorize first entry after door closes. If more than one ID enters before door closes, flag as tailgating. If an ID appears inside geofence without crossing, flag as suspicious.
         """
         detections = []
         current_frame = self.frame_count
-        
-        # Clean up old authorized entries
-        authorized_timeout_frames = int(self.authorized_person_timeout * self.fps)
-        self.recent_authorized_entries = deque([
-            (tid, frame) for tid, frame in self.recent_authorized_entries
-            if current_frame - frame < authorized_timeout_frames
-        ])
-        
-        # Get people who entered geofence recently
-        geofence_entrants = [
-            (tid, person) for tid, person in self.tailgate_persons.items()
-            if (person.get('geofence_entry_frame') and 
-                person.get('is_entering', False) and
-                current_frame - person['geofence_entry_frame'] < self.group_formation_time_frames)
-        ]
-        
-        if not geofence_entrants:
-            return detections
-        
-        # Sort by geofence entry order
-        geofence_entrants.sort(key=lambda x: x[1]['geofence_entry_frame'])
-        
-        # Check if there's a recent authorized person nearby
-        has_recent_authorized = len(self.recent_authorized_entries) > 0
-        
-        if len(geofence_entrants) == 1 and not has_recent_authorized:
-            # Single person entering geofence = assumed authorized
-            tid, person = geofence_entrants[0]
-            self.recent_authorized_entries.append((tid, person['geofence_entry_frame']))
-            person['entry_authorized'] = True
-            
-            detections.append(TailgateDetection(
-                is_tailgating=False,
-                confidence=0.8,
-                event_type="valid_entry",
-                track_ids=[tid],
-                description="Single person geofence entry - assumed authorized"
-            ))
-            
-        elif len(geofence_entrants) > 1:
-            # Multiple people - first one is authorized, others are potential tailgaters
-            first_person_id, first_person = geofence_entrants[0]
-            
-            if not has_recent_authorized:
-                # First person is assumed authorized
-                self.recent_authorized_entries.append((first_person_id, first_person['geofence_entry_frame']))
-                first_person['entry_authorized'] = True
-            
-            # Check following behavior for subsequent people
-            following_pairs = self.detect_following_behavior()
-            
-            tailgaters = []
-            for follower_id, leader_id, confidence in following_pairs:
-                # Check if leader is authorized
-                leader_authorized = (self.tailgate_persons[leader_id].get('entry_authorized', False) or
-                                   any(aid == leader_id for aid, _ in self.recent_authorized_entries))
-                
-                if leader_authorized and confidence > 0.6:
-                    tailgaters.append(follower_id)
-            
-            if tailgaters:
-                event_type = "group_tailgating" if len(tailgaters) > 1 else "tailgating"
+        # Track current IDs in geofence
+        current_ids = set(self.people_in_door_geofence)
+        # If door was just closed, allow next entry to be authorized
+        if not hasattr(self, 'door_was_closed'):
+            self.reset_door_state()
+        # Check for new entries
+        for tid in current_ids:
+            if self.authorized_id is None:
+                # First entry after door closed
+                self.authorized_id = tid
+                detections.append(TailgateDetection(
+                    is_tailgating=False,
+                    confidence=0.9,
+                    event_type="valid_entry",
+                    track_ids=[tid],
+                    description="Authorized entry after door closed"
+                ))
+            elif tid != self.authorized_id and tid not in self.unauthorized_ids:
+                # Additional entry before door closed again
+                self.unauthorized_ids.add(tid)
                 detections.append(TailgateDetection(
                     is_tailgating=True,
-                    confidence=0.8,
-                    event_type=event_type,
-                    track_ids=tailgaters,
-                    description=f"Geofence tailgating: {len(tailgaters)} people following authorized person"
+                    confidence=0.95,
+                    event_type="tailgating",
+                    track_ids=[tid],
+                    description=f"Tailgating: ID {tid} entered while door open (authorized: {self.authorized_id})"
                 ))
-        
+        # Check for suspicious entry (appeared inside geofence without crossing)
+        for tid in current_ids:
+            person = self.tailgate_persons.get(tid)
+            if person and person.get('geofence_entry_frame') == person.get('first_seen_frame'):
+                # Entered geofence on first detection (teleport/side entry)
+                detections.append(TailgateDetection(
+                    is_tailgating=True,
+                    confidence=1.0,
+                    event_type="suspicious_entry",
+                    track_ids=[tid],
+                    description=f"Suspicious entry: ID {tid} appeared inside geofence without crossing"
+                ))
         return detections
 
     def pure_proximity_detection(self) -> List[TailgateDetection]:

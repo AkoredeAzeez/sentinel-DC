@@ -74,9 +74,23 @@ def main():
             cv2.putText(frame, f"ID:{tid}", (x1, y1-6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0),2)
 
         for e in events:
-            print("[ALERT]", e)
-            # optionally write the event onto frame
-            cv2.putText(frame, f"{e['type']}", (50,50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0,0,255),2)
+            # Improved alert logic for tailgating and related events
+            alert_type = e.get('type', '')
+            if alert_type == 'tailgating':
+                msg = f"TAILGATING DETECTED: ID(s) {e.get('track_ids', e.get('track_id', ''))}"
+            elif alert_type == 'group_tailgating':
+                msg = f"GROUP TAILGATING: IDs {e.get('track_ids', '')}"
+            elif alert_type == 'suspicious_following':
+                msg = f"SUSPICIOUS FOLLOWING: IDs {e.get('track_ids', '')}"
+            elif alert_type == 'valid_entry':
+                msg = f"Valid Entry: ID {e.get('track_id', '')}"
+            elif alert_type == 'door_held_open':
+                msg = f"Door held open (long occupancy): IDs {e.get('track_ids', '')}"
+            else:
+                msg = f"{alert_type.upper()}"
+            print("[ALERT]", msg, '-', e.get('description', ''))
+            # Show alert on frame
+            cv2.putText(frame, msg, (50,50), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,0,255),2)
 
         cv2.imshow("AHD", frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
