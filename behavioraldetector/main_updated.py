@@ -1,6 +1,7 @@
 import cv2, yaml
 from ultralytics import YOLO
 from behavior_detectors import BehaviorManager
+from geofence.geofence1 import InteractivePolygonGeofence
 
 def load_config(path="config.yaml"):
     with open(path, "r") as f:
@@ -18,6 +19,14 @@ def main():
     fps = cfg.get('frame_rate_override', 0) or cap.get(cv2.CAP_PROP_FPS) or 30
     model = YOLO(cfg['yolo_weights'])
     bm = BehaviorManager(cfg, fps)
+
+    # --- Geofence interactive drawing ---
+    geofence = InteractivePolygonGeofence(cfg['input'])
+    if not geofence.create_interactively():
+        print("Geofence creation cancelled or failed. Exiting.")
+        return
+    print(f"Geofence points: {geofence.points}")
+    # ------------------------------------
 
     frame_idx = 0
     while True:
