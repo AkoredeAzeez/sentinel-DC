@@ -59,6 +59,10 @@ class BehaviorManager:
             frame_width: Frame width for geofence
             frame_height: Frame height for geofence
         """
+        # Track which IDs have been flagged for suspicious entry (to avoid repeated flags)
+        self.flagged_suspicious_entries = set()
+        # Track active alerts until IDs leave the frame
+        self.active_alerts = []  # List of (event_type, track_ids, description) tuples
         self.cfg = cfg
         self.fps = fps
         self.mode = mode
@@ -156,6 +160,39 @@ class BehaviorManager:
         self.door_geofence.points = points
         print(f"Door geofence updated with {len(points)} points")
 
+    def check_bbox_geofence_overlap(self, tlbr) -> float:
+        """
+        Check what percentage of bbox edge points are inside the geofence
+        tlbr: [top, left, bottom, right] coordinates
+        Returns: percentage of edge points inside geofence (0.0 to 1.0)
+        """
+        if not self.door_geofence or not self.door_geofence.points:
+            # Fallback to Y-threshold method
+            return 1.0 if tlbr[0] > self.door_threshold_y else 0.0
+            
+        # Generate points along the edges of the bbox
+        top, left, bottom, right = tlbr
+        num_points = 20  # Number of points to check per edge
+        
+        edge_points = []
+        # Top edge
+        for x in np.linspace(left, right, num_points):
+            edge_points.append((int(x), int(top)))
+        # Bottom edge
+        for x in np.linspace(left, right, num_points):
+            edge_points.append((int(x), int(bottom)))
+        # Left edge
+        for y in np.linspace(top, bottom, num_points):
+            edge_points.append((int(left), int(y)))
+        # Right edge
+        for y in np.linspace(top, bottom, num_points):
+            edge_points.append((int(right), int(y)))
+            
+        # Count points inside geofence
+        points_inside = sum(1 for point in edge_points 
+                          if self.door_geofence.point_within(point))
+        return points_inside / len(edge_points)
+
     def is_in_door_geofence(self, x: int, y: int) -> bool:
         """Check if a point is inside the door geofence"""
         if not self.door_geofence or not self.door_geofence.points:
@@ -186,7 +223,9 @@ class BehaviorManager:
 
     def update_tailgate_person_geofence(self, track_id, cx, cy, frame_num, tlbr):
         """Update person data for geofence-based tailgating detection"""
-        is_in_door_zone = self.is_in_door_geofence(cx, cy)
+        # Check percentage of bbox inside geofence
+        overlap_percent = self.check_bbox_geofence_overlap(tlbr)
+        is_in_door_zone = overlap_percent >= 0.75  # 75% of edge points must be inside
         
         if track_id not in self.tailgate_persons:
             self.tailgate_persons[track_id] = {
@@ -423,13 +462,23 @@ class BehaviorManager:
         """
         detections = []
         current_frame = self.frame_count
-        # Track current IDs in geofence
         current_ids = set(self.people_in_door_geofence)
+        # Track current IDs in geofence with their overlap percentage
+        current_ids_with_overlap = {}
+        for tid in self.people_in_door_geofence:
+            if tid in self.tailgate_persons:
+                person = self.tailgate_persons[tid]
+                if 'bbox' in person:
+                    overlap = self.check_bbox_geofence_overlap(person['bbox'])
+                    if overlap >= 0.75:  # Only consider IDs that are significantly inside
+                        current_ids_with_overlap[tid] = overlap
+
         # If door was just closed, allow next entry to be authorized
         if not hasattr(self, 'door_was_closed'):
             self.reset_door_state()
+            
         # Check for new entries
-        for tid in current_ids:
+        for tid, overlap in current_ids_with_overlap.items():
             if self.authorized_id is None:
                 # First entry after door closed
                 self.authorized_id = tid
@@ -441,20 +490,24 @@ class BehaviorManager:
                     description="Authorized entry after door closed"
                 ))
             elif tid != self.authorized_id and tid not in self.unauthorized_ids:
-                # Additional entry before door closed again
-                self.unauthorized_ids.add(tid)
-                detections.append(TailgateDetection(
-                    is_tailgating=True,
-                    confidence=0.95,
-                    event_type="tailgating",
+                # Only flag tailgating if the person is significantly inside the geofence
+                if overlap >= 0.75:
+                    # Additional entry before door closed again
+                    self.unauthorized_ids.add(tid)
+                    detections.append(TailgateDetection(
+                        is_tailgating=True,
+                        confidence=0.95,
+                        event_type="tailgating",
                     track_ids=[tid],
                     description=f"Tailgating: ID {tid} entered while door open (authorized: {self.authorized_id})"
                 ))
         # Check for suspicious entry (appeared inside geofence without crossing)
         for tid in current_ids:
             person = self.tailgate_persons.get(tid)
-            if person and person.get('geofence_entry_frame') == person.get('first_seen_frame'):
+            if (tid not in self.flagged_suspicious_entries and 
+                person and person.get('geofence_entry_frame') == person.get('first_seen_frame')):
                 # Entered geofence on first detection (teleport/side entry)
+                self.flagged_suspicious_entries.add(tid)
                 detections.append(TailgateDetection(
                     is_tailgating=True,
                     confidence=1.0,
