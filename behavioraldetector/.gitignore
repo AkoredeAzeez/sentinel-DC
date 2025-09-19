@@ -48,6 +48,7 @@ outputs/
 results/
 runs/
 *.csv
+output_detected.mp4
 
 # Config backups
 *.yaml~

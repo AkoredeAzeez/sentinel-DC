@@ -1,6 +1,6 @@
 import cv2, yaml
 from ultralytics import YOLO
-from behavior_detectors import BehaviorManager
+from behavior_manager import BehaviorManager
 from geofence.geofence1 import InteractivePolygonGeofence
 
 def load_config(path="config.yaml"):
