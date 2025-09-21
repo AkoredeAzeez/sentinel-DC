@@ -3,15 +3,19 @@ from ultralytics import YOLO
 from behavior_manager import BehaviorManager
 from geofence.geofence1 import InteractivePolygonGeofence
 
+
 def load_config(path="config.yaml"):
     with open(path, "r") as f:
         return yaml.safe_load(f)
 
+
 def xyxy_from_box(box):
     return [int(x) for x in box]
 
+
 def is_person(cls_id):
     return int(cls_id) == 0
+
 
 def ask_for_doors():
     """Ask user if there are doors in the frame that need geofence detection"""
@@ -23,6 +27,16 @@ def ask_for_doors():
             return False
         else:
             print("Please enter 'y' for yes or 'n' for no.")
+
+
+def scale_geofence_points(points, orig_w, orig_h, base_w=640, base_h=480):
+    scaled_points = []
+    for x, y in points:
+        x_scaled = int(x * orig_w / base_w)
+        y_scaled = int(y * orig_h / base_h)
+        scaled_points.append((x_scaled, y_scaled))
+    return scaled_points
+
 
 def main():
     cfg = load_config()
@@ -58,7 +72,10 @@ def main():
                 return
             geofence = None
         else:
-            print(f"Geofence points: {geofence.points}")
+            print(f"Geofence points (original scale): {geofence.points}")
+            # Scale from 640x480 base to actual frame size
+            geofence.points = scale_geofence_points(geofence.points, frame_width, frame_height, 640, 480)
+            print(f"Geofence points (scaled to frame size): {geofence.points}")
         
         # Initialize BehaviorManager with geofence
         if geofence:
@@ -84,6 +101,7 @@ def main():
     print(f"Geofence active: {'Yes' if geofence else 'No'}")
     print("Press 'q' to quit\n")
 
+
     frame_idx = 0
     while True:
         ret, frame = cap.read()
@@ -108,15 +126,18 @@ def main():
                 break
             continue
 
+
         tracked = []
+
 
         for box in results.boxes:  
             x1, y1, x2, y2 = box.xyxy[0].tolist()  # Bounding box
-            conf = float(box.conf[0])              # Confidence
-            cls = int(box.cls[0])                  # Class ID
+            conf = float(box.conf[0])               # Confidence
+            cls = int(box.cls[0])                   # Class ID
             detections.append((x1, y1, x2, y2, conf, cls))
         
             if not box.id: continue
+
 
             tracked.append({
                 'track_id': int(box.id.item()),
@@ -125,8 +146,10 @@ def main():
                 'cls': cls
             })
 
+
         # Run behavior analysis (will automatically adapt based on available detectors)
         events = bm.analyze(tracked)
+
 
         # Visualize tracked objects
         for obj in tracked:
@@ -138,13 +161,16 @@ def main():
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
             cv2.putText(frame, f"ID:{tid}", (x1, y1-6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
 
+
         # Draw geofence if it exists
         if has_doors and geofence:
             frame = bm.get_door_geofence_visualization(frame)
 
+
         # Track active alerts
         if not hasattr(bm, 'active_alerts'):
             bm.active_alerts = []
+
 
         # Update active alerts with new events
         for e in events:
@@ -169,10 +195,12 @@ def main():
                 bm.active_alerts.append((msg, track_ids))
             print(f"[ALERT] {msg} - {e.get('description', '')}")
 
+
         # Remove alerts where all IDs have left the frame
         current_ids = {obj['track_id'] for obj in tracked}
         bm.active_alerts = [alert for alert in bm.active_alerts 
                           if any(tid in current_ids for tid in alert[1])]
+
 
         # Display status information
         status_y = 30
@@ -186,18 +214,20 @@ def main():
         
         if geofence:
             cv2.putText(frame, "Geofence: ACTIVE", (10, status_y), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                      cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
         elif has_doors:
             cv2.putText(frame, "Geofence: INACTIVE", (10, status_y), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                      cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
         status_y += 25
+
 
         # Display active alerts
         alert_y = 100
         for msg, _ in bm.active_alerts:
             cv2.putText(frame, msg, (10, alert_y), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+                      cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
             alert_y += 30
+
 
         # Write the frame to output video
         out.write(frame)
@@ -207,16 +237,19 @@ def main():
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
 
+
     # Release everything
     cap.release()
     out.release()
     cv2.destroyAllWindows()
+
 
     print(f"\nProcessing complete!")
     print(f"Processed {frame_idx} frames")
     print(f"Output video saved to: {output_path}")
     print(f"Door monitoring was: {'Enabled' if has_doors else 'Disabled'}")
     print(f"Geofence was: {'Active' if geofence else 'Inactive'}")
+
 
 if __name__ == "__main__":
     main()
