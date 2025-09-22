@@ -285,7 +285,7 @@ class LoiteringDetector:
         # Update movement history
         for tid, history in positions.items():
             if history:
-                recent_pos = history[-10:]  # Keep last 10 positions for movement analysis
+                recent_pos = list(history)[-10:]  # Keep last 10 positions for movement analysis
                 self.movement_history[tid] = deque(recent_pos, maxlen=300)
         
         # Detect loitering zones
