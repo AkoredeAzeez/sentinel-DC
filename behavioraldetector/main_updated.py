@@ -2,7 +2,7 @@ import cv2, yaml
 from ultralytics import YOLO
 from behavior_detectors import BehaviorManager
 from geofence.geofence1 import InteractivePolygonGeofence
-
+import numpy as np
 def load_config(path="config.yaml"):
     with open(path, "r") as f:
         return yaml.safe_load(f)
