@@ -1,13 +1,13 @@
 input: "./samples/tailgating.mp4"
 yolo_weights: "yolo11n.pt"
 tracker:
-  type: "botsort"
+  type: "deepsort"
   botsort:
     track_thresh: 0.5
     match_thresh: 0.8
     buffer_size: 30
   deepsort:
-    max_age: 300
+    max_age: 800
     n_init: 3
 
 loiter:
@@ -18,7 +18,7 @@ sudden_movement:
   vel_threshold_px_per_sec: 500
 
 'tailgating': {
-        'door_threshold_y': 300,           # Pixel line for door crossing
+        'door_threshold_y': 3000000000,           # Pixel line for door crossing
         'entry_zone_width': 200,           # Width of entry zone
         'max_card_person_delay': 3.0,      # Max seconds between card and person
         'distance_threshold': 100.0,        # Distance for tailgating detection
