@@ -260,7 +260,7 @@ class BehaviorManager:
     
     def set_door_geofence_points(self, points: List[tuple]):
         """Set door geofence points"""
-        print(f"DEBUG: BehaviorManager.set_door_geofence_points called with: {points}")
+        #print(f"DEBUG: BehaviorManager.set_door_geofence_points called with: {points}")
         
         # Create geofence object if it doesn't exist
         if self.geofence_manager.door_geofence is None:
