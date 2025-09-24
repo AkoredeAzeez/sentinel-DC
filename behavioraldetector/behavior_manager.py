@@ -88,7 +88,7 @@ class BehaviorManager:
         # so we don't add it to self.detectors list
         
         # Clustering detector
-        self.clustering_detector = ClusteringDetector(config, fps)
+        self.clustering_detector = ClusteringDetector(config, fps, frame_width, frame_height)
         self.detectors.append(self.clustering_detector)
         
         # Improved sudden movement detector
@@ -354,9 +354,9 @@ def get_geofence_assume_first_config():
             'time_window_sec': 5.0
         },
         'clustering': {
-            'group_size': 2,
+            'group_size': 5,
             'radius_px': 100,
-            'duration_sec': 3.0,
+            'duration_sec': 2.0,
             'time_threshold': 120.0
         },
         'loiter': {
