@@ -2,7 +2,7 @@
 Refactored Behavior Manager - orchestrates multiple specialized detectors.
 Updated to use enhanced loitering detection with pattern analysis.
 """
-from typing import List, Dict, Any
+from typing import Iterable, List, Dict, Any
 from collections import deque
 import time
 from detectors import (
@@ -90,6 +90,7 @@ class BehaviorManager:
         
         # Improved sudden movement detector
         self.sudden_movement_detector = SuddenMovementDetector(config, fps)
+        self.active_alerts = []
     
     def _update_position_tracker(self, tracked_objects: List[Dict]):
         """Update position tracking for detectors that need historical data"""
@@ -324,15 +325,15 @@ class BehaviorManager:
         self.position_tracker.clear()
         self.frame_count = 0
     
-    # Legacy compatibility methods
-    def register_entry_line(self, tid):
-        """Legacy method for backward compatibility"""
-        # This could delegate to tailgating detector if needed
-        return False, []
+    def reset_active_alerts(self):
+        self.active_alerts.clear()
     
-    def update_tracks(self, tracked_objs):
-        """Legacy method - now handled by individual detectors"""
-        pass
+    def add_active_alert(self, alert):
+        self.active_alerts.append(alert)
+    
+    def filter_active_alerts(self, current_ids: Iterable[int]):
+        self.active_alerts = [alert for alert in self.active_alerts 
+                              if any(tid in current_ids for tid in alert[1])]
 
 
 # Enhanced configuration functions with improved loitering settings

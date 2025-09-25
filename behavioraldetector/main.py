@@ -268,9 +268,7 @@ def main():
                                    (geofence_points[0][0], geofence_points[0][1] - 10),
                                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
             
-            # Track and display alerts
-            if not hasattr(bm, 'active_alerts'):
-                bm.active_alerts = []
+            bm.reset_active_alerts()
             
             # Process new events
             for e in events:
@@ -293,13 +291,12 @@ def main():
                     msg = f"{event_type.upper().replace('_', ' ')}: ID {track_ids[0] if track_ids else 'Unknown'}"
                 
                 if track_ids and msg:
-                    bm.active_alerts.append((msg, track_ids))
+                    bm.add_active_alert((msg, track_ids))
                     print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
             
             # Remove alerts for tracks no longer in frame
             current_ids = {obj['track_id'] for obj in tracked}
-            bm.active_alerts = [alert for alert in bm.active_alerts 
-                              if any(tid in current_ids for tid in alert[1])]
+            bm.filter_active_alerts(current_ids)
             
             # Display status and alerts on frame
             status_y = 30
