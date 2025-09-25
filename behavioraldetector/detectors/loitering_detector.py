@@ -1,28 +1,30 @@
 """
-Loitering Detection Module
+Loitering Detection Module - Refactored to use BaseDetector interface
 Handles detection of people staying in one area for extended periods
 """
 
 import numpy as np
+import time
 from collections import defaultdict, deque
-from typing import List, Dict, Tuple
-from utils import now_ts
-from .base_detector import DetectionEvent
+from typing import List, Dict, Tuple, Optional
+from .base_detector import BaseDetector, DetectionEvent
 
 
-class LoiteringDetector:
+class LoiteringDetector(BaseDetector):
     """Detects when people stay in one area for too long (loitering behavior)"""
     
-    def __init__(self, cfg, fps):
+    def __init__(self, config: Dict, fps: float):
         """
         Initialize LoiteringDetector
         
         Args:
-            cfg: Configuration dictionary with loitering parameters
+            config: Full configuration dictionary
             fps: Frames per second for time calculations
         """
-        self.cfg = cfg.get('loiter', {})
-        self.fps = fps
+        super().__init__(config, fps)
+        
+        # Extract loitering-specific config
+        self.cfg = config.get('loiter', {})
         
         # Loitering parameters
         self.time_seconds = self.cfg.get('time_seconds', 10)
@@ -37,11 +39,47 @@ class LoiteringDetector:
         self.person_zones = {}  # Track which zone each person is loitering in
         self.zone_counter = 0
         
-        # Advanced analysis
-        self.movement_history = defaultdict(deque)
+        # Advanced analysis - store position history internally
+        self.position_history = defaultdict(lambda: deque(maxlen=300))
         self.stationary_periods = defaultdict(list)
     
-    def calculate_movement_metrics(self, history) -> Dict:
+    def _update_position_history(self, tracked_objects: List[Dict]):
+        """Update internal position history from tracked objects"""
+        current_time = time.time()
+        current_track_ids = set()
+        
+        for obj in tracked_objects:
+            track_id = obj.get('track_id')
+            if track_id is None:
+                continue
+                
+            current_track_ids.add(track_id)
+            
+            # Extract position from different possible formats
+            center = None
+            if 'tlbr' in obj:
+                center = self.center_from_tlbr(obj['tlbr'])
+            elif 'bbox' in obj:
+                # bbox format: [x, y, w, h]
+                bbox = obj['bbox']
+                center = (bbox[0] + bbox[2] / 2, bbox[1] + bbox[3] / 2)
+            elif 'center' in obj:
+                center = obj['center']
+            elif 'position' in obj:
+                center = obj['position']
+            elif 'x' in obj and 'y' in obj:
+                center = (obj['x'], obj['y'])
+            
+            if center is not None:
+                x, y = center
+                self.position_history[track_id].append((x, y, current_time))
+        
+        # Remove history for inactive tracks
+        inactive_ids = set(self.position_history.keys()) - current_track_ids
+        for tid in inactive_ids:
+            del self.position_history[tid]
+    
+    def calculate_movement_metrics(self, history: deque) -> Dict:
         """
         Calculate movement metrics for a person's position history
         
@@ -56,7 +94,9 @@ class LoiteringDetector:
                 'total_distance': 0.0,
                 'average_speed': 0.0,
                 'max_displacement': 0.0,
-                'stationary_ratio': 1.0
+                'stationary_ratio': 1.0,
+                'spatial_spread': 0.0,
+                'duration': 0.0
             }
         
         coords = np.array([[p[0], p[1]] for p in history])
@@ -109,13 +149,10 @@ class LoiteringDetector:
             'duration': float(total_time)
         }
     
-    def detect_loitering_zones(self, positions) -> Dict[int, List[int]]:
+    def detect_loitering_zones(self) -> Dict[int, List[int]]:
         """
         Detect zones where multiple people might be loitering
         
-        Args:
-            positions: Dictionary of position histories
-            
         Returns:
             Dictionary mapping zone_id to list of track_ids in that zone
         """
@@ -123,7 +160,7 @@ class LoiteringDetector:
         current_positions = {}
         
         # Get current positions for all people
-        for tid, hist in positions.items():
+        for tid, hist in self.position_history.items():
             if hist:
                 x, y, _ = hist[-1]
                 current_positions[tid] = (x, y)
@@ -144,7 +181,7 @@ class LoiteringDetector:
             zone_members = [tid]
             for other_tid, other_pos in current_positions.items():
                 if other_tid != tid and other_tid not in processed:
-                    distance = np.hypot(pos[0] - other_pos[0], pos[1] - other_pos[1])
+                    distance = self.calculate_distance(pos, other_pos)
                     if distance <= zone_radius:
                         zone_members.append(other_tid)
             
@@ -155,7 +192,7 @@ class LoiteringDetector:
         
         return zones
     
-    def analyze_loitering_behavior(self, tid, history, timestamp) -> Tuple[bool, float, str]:
+    def analyze_loitering_behavior(self, tid: int, history: deque, timestamp: float) -> Tuple[bool, float, str]:
         """
         Analyze if a person is exhibiting loitering behavior
         
@@ -203,7 +240,7 @@ class LoiteringDetector:
         
         return True, confidence, description
     
-    def should_alert(self, tid, timestamp) -> bool:
+    def should_alert(self, tid: int, timestamp: float) -> bool:
         """
         Check if we should generate an alert for this person
         
@@ -232,7 +269,7 @@ class LoiteringDetector:
             self.last_alert_times[tid] = timestamp
             return True
     
-    def cleanup_old_flags(self, active_track_ids, timestamp):
+    def cleanup_old_flags(self, active_track_ids: set, timestamp: float):
         """
         Clean up flags for people who are no longer being tracked
         
@@ -248,42 +285,41 @@ class LoiteringDetector:
             self.last_alert_times.pop(tid, None)
             self.person_zones.pop(tid, None)
         
-        # Clean up old movement history
+        # Clean up old position history
         old_threshold = timestamp - (self.time_seconds * 2)  # Keep 2x the detection window
-        for tid in list(self.movement_history.keys()):
+        for tid in list(self.position_history.keys()):
             if tid not in active_track_ids:
-                del self.movement_history[tid]
+                continue
             else:
                 # Remove old entries from history
-                history = self.movement_history[tid]
+                history = self.position_history[tid]
                 while history and history[0][2] < old_threshold:
                     history.popleft()
     
-    def detect(self, positions) -> List[DetectionEvent]:
+    def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
         """
         Main detection method for loitering behaviors
         
         Args:
-            positions: Dictionary of {track_id: deque of (x, y, timestamp) tuples}
+            tracked_objects: List of tracked object dictionaries
             
         Returns:
-            List of LoiteringDetection objects
+            List of DetectionEvent objects
         """
-        detections = []
-        timestamp = now_ts()
-        active_track_ids = set(positions.keys())
+        self.update_frame_count()
         
-        # Update movement history
-        for tid, history in positions.items():
-            if history:
-                recent_pos = list(history)[-10:]  # Keep last 10 positions for movement analysis
-                self.movement_history[tid] = deque(recent_pos, maxlen=300)
+        # Update internal position history
+        self._update_position_history(tracked_objects)
+        
+        detections = []
+        timestamp = time.time()
+        active_track_ids = {obj['track_id'] for obj in tracked_objects if obj.get('track_id') is not None}
         
         # Detect loitering zones
-        loitering_zones = self.detect_loitering_zones(positions)
+        loitering_zones = self.detect_loitering_zones()
         
         # Check each person for loitering behavior
-        for tid, history in positions.items():
+        for tid, history in self.position_history.items():
             if len(history) < 2:
                 continue
             
@@ -306,20 +342,23 @@ class LoiteringDetector:
                 # Calculate enhanced metrics
                 metrics = self.calculate_movement_metrics(history)
                 
-                # Create detection
+                # Create detection event
                 detection = DetectionEvent(
-                    detected=True,
-                    confidence=confidence,
                     event_type="loitering",
+                    confidence=confidence,
                     track_ids=[tid],
                     description=description + zone_info,
+                    detected=True,
+                    timestamp=timestamp,
                     metadata={
                         'duration': metrics['duration'],
                         'spatial_spread': metrics['spatial_spread'],
                         'stationary_ratio': metrics['stationary_ratio'],
                         'average_speed': metrics['average_speed'],
                         'zone_id': self.person_zones.get(tid),
-                        'zone_members': loitering_zones.get(self.person_zones.get(tid, -1), [])
+                        'zone_members': loitering_zones.get(self.person_zones.get(tid, -1), []),
+                        'total_distance': metrics['total_distance'],
+                        'max_displacement': metrics['max_displacement']
                     }
                 )
                 
@@ -332,7 +371,7 @@ class LoiteringDetector:
     
     def get_status(self) -> Dict:
         """Get current loitering detector status"""
-        timestamp = now_ts()
+        timestamp = time.time()
         
         loitering_people = []
         for tid in self.loiter_flags:
@@ -351,7 +390,7 @@ class LoiteringDetector:
         return {
             'active_loiterers': len(self.loiter_flags),
             'loitering_details': loitering_people,
-            'tracked_movement_histories': len(self.movement_history),
+            'tracked_histories': len(self.position_history),
             'parameters': {
                 'time_seconds': self.time_seconds,
                 'spatial_spread_px': self.spatial_spread_px,
@@ -361,10 +400,11 @@ class LoiteringDetector:
     
     def reset(self):
         """Reset all loitering state"""
+        super().reset()
         self.loiter_flags.clear()
         self.loiter_start_times.clear()
         self.last_alert_times.clear()
         self.person_zones.clear()
-        self.movement_history.clear()
+        self.position_history.clear()
         self.stationary_periods.clear()
         self.zone_counter = 0

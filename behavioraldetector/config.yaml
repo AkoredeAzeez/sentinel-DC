@@ -1,4 +1,4 @@
-input: "./samples/tailgating.mp4"
+input: "./samples/test.mp4"
 yolo_weights: "yolo11n.pt"
 tracker:
   type: "deepsort"
