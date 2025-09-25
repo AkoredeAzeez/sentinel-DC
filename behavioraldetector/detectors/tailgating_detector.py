@@ -540,16 +540,9 @@ class TailgatingDetector(BaseDetector):
         """Draw geofence visualization on frame"""
         import cv2
         
-        print(f"DEBUG: draw_geofence called")
         
-        # Try to get geofence from GeofenceManager first
         if self.geofence_manager:
-            print("DEBUG: Using GeofenceManager to draw geofence")
             return self.geofence_manager.draw_geofence(frame)
-        
-        # Fallback to direct geofence drawing
-        print(f"DEBUG: self.door_geofence = {self.door_geofence}")
-        print(f"DEBUG: type(self.door_geofence) = {type(self.door_geofence)}")
         
         if self.door_geofence is None:
             print("DEBUG: door_geofence is None!")
@@ -559,12 +552,9 @@ class TailgatingDetector(BaseDetector):
         
         # Check if it's just a list of points instead of a geofence object
         if isinstance(self.door_geofence, list):
-            print(f"DEBUG: door_geofence is a list with {len(self.door_geofence)} points")
             points = self.door_geofence
         elif hasattr(self.door_geofence, 'points'):
-            print(f"DEBUG: door_geofence has points attribute")
             if self.door_geofence.points:
-                print(f"DEBUG: Found {len(self.door_geofence.points)} points")
                 points = self.door_geofence.points
             else:
                 print("DEBUG: points attribute is None or empty")
@@ -582,8 +572,6 @@ class TailgatingDetector(BaseDetector):
                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
             return frame
         
-        print(f"DEBUG: Drawing geofence with points: {points}")
-        
         try:
             # Convert points to numpy array
             points_array = np.array(points, np.int32)
@@ -600,8 +588,6 @@ class TailgatingDetector(BaseDetector):
             # Draw corner points
             for point in points:
                 cv2.circle(frame, tuple(point), 8, (0, 255, 255), -1)
-            
-            print("DEBUG: Geofence drawn successfully!")
             
         except Exception as e:
             print(f"DEBUG: Error drawing geofence: {e}")
