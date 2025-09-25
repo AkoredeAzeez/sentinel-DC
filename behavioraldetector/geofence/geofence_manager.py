@@ -4,8 +4,9 @@ Geofence management for door and area-based detection.
 from typing import List, Tuple, Optional
 import numpy as np
 import cv2
-from geofence import Geofence
 from geofence.interactive import InteractivePolygonGeofence
+
+
 class GeofenceManager:
     """Manages door geofence setup and operations"""
 

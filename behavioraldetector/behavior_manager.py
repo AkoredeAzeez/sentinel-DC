@@ -53,7 +53,7 @@ class BehaviorManager:
         self.detectors: List[BaseDetector] = []
         
         # Create GeofenceManager for door geofence
-        from detectors.geofence_manager import GeofenceManager
+        from geofence.geofence_manager import GeofenceManager
         self.geofence_manager = GeofenceManager(frame_width, frame_height)
         
         # If geofence points are provided, set them up
