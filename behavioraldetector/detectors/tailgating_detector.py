@@ -4,10 +4,9 @@ Handles all tailgating-related detection logic using geofence-based approach
 """
 
 import numpy as np
-import math
 import time
 from collections import defaultdict, deque
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Optional, Tuple
 from utils import now_ts
 
 from .base_detector import BaseDetector, DetectionEvent, EventType
@@ -39,6 +38,7 @@ class TailgatingDetector(BaseDetector):
         self.mode = mode
         self.frame_width = frame_width
         self.frame_height = frame_height
+
         
         # Handle both GeofenceManager and direct geofence objects
         if isinstance(door_geofence, GeofenceManager):

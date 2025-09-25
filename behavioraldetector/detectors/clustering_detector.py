@@ -6,7 +6,7 @@ Compatible with BaseDetector architecture
 
 import numpy as np
 from collections import defaultdict, deque
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Tuple
 import time
 
 from .base_detector import BaseDetector, DetectionEvent, EventType
