@@ -109,52 +109,56 @@ class SuddenMovementDetector(BaseDetector):
             pass
         
         return None
-    
     def calculate_velocity(self, track_id: int, current_pos: Tuple[float, float], 
-                          timestamp: float) -> Tuple[float, float, float]:
+                      timestamp: float) -> Tuple[float, float, float]:
         """
-        Calculate velocity for a track
+        Calculate velocity for a track using FRAME-BASED calculation
         
         Args:
             track_id: ID of the tracked object
             current_pos: Current (x, y) position
-            timestamp: Current timestamp
+            timestamp: Current timestamp (used for tracking but not velocity calc)
             
         Returns:
-            Tuple of (velocity_x, velocity_y, speed)
+            Tuple of (velocity_x, velocity_y, speed) in pixels per frame
         """
         if track_id not in self.last_positions:
             self.last_positions[track_id] = {
                 'position': current_pos,
-                'timestamp': timestamp
+                'timestamp': timestamp,
+                'frame_count': self.frame_count
             }
             return 0.0, 0.0, 0.0
         
         last_data = self.last_positions[track_id]
-        dt = max(1.0 / self.fps, timestamp - last_data['timestamp'])  # Minimum one frame time
         
-        # Calculate velocity components
+        # FRAME-BASED CALCULATION: Use frame difference instead of time difference
+        frame_diff = max(1, self.frame_count - last_data['frame_count'])
+        
+        # Calculate velocity components (pixels per frame)
         dx = current_pos[0] - last_data['position'][0]
         dy = current_pos[1] - last_data['position'][1]
         
-        vel_x = dx / dt
-        vel_y = dy / dt
-        speed = np.sqrt(vel_x**2 + vel_y**2)
+        vel_x = dx / frame_diff  # pixels per frame
+        vel_y = dy / frame_diff  # pixels per frame
+        speed = np.sqrt(vel_x**2 + vel_y**2)  # pixels per frame
         
         # Update tracking data
         self.last_positions[track_id] = {
             'position': current_pos,
-            'timestamp': timestamp
+            'timestamp': timestamp,
+            'frame_count': self.frame_count
         }
         
         self.last_velocities[track_id] = {
             'velocity': (vel_x, vel_y),
             'speed': speed,
-            'timestamp': timestamp
+            'timestamp': timestamp,
+            'frame_count': self.frame_count
         }
         
         return vel_x, vel_y, speed
-    
+   
     def calculate_acceleration(self, track_id: int, current_velocity: Tuple[float, float], 
                              timestamp: float) -> float:
         """
