@@ -7,24 +7,10 @@ import numpy as np
 import math
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass
 from typing import List, Dict, Tuple, Optional
 from utils import now_ts
 
-# Import base detector components
-from detectors.base_detector import BaseDetector, DetectionEvent, EventType
-
-
-@dataclass
-class TailgateDetection:
-    """Detection result for tailgating behaviors - kept for backward compatibility"""
-    detected: bool
-    confidence: float
-    event_type: str
-    track_ids: List[int]
-    description: str
-    is_tailgating: bool = True
-    metadata: Optional[Dict] = None
+from .base_detector import BaseDetector, DetectionEvent, EventType
 
 
 class TailgatingDetector(BaseDetector):
@@ -171,7 +157,7 @@ class TailgatingDetector(BaseDetector):
         
         return detection_events
     
-    def _run_tailgating_detection(self) -> List[TailgateDetection]:
+    def _run_tailgating_detection(self) -> List[DetectionEvent]:
         """Internal method to run tailgating detection logic"""
         detections = []
         
@@ -346,7 +332,7 @@ class TailgatingDetector(BaseDetector):
         
         return following_pairs
     
-    def detect_door_held_open(self) -> List[TailgateDetection]:
+    def detect_door_held_open(self) -> List[DetectionEvent]:
         """Detect when door is held open too long"""
         detections = []
         people_in_door = list(self.people_in_door_geofence)
@@ -365,13 +351,15 @@ class TailgatingDetector(BaseDetector):
                               (self.frame_count - self.last_door_alert_frame) >= self.door_alert_interval_frames)
                 
                 if should_alert:
-                    detections.append(TailgateDetection(
+                    detections.append(DetectionEvent(
                         detected=True,
-                        is_tailgating=True,
                         confidence=0.7,
                         event_type=EventType.DOOR_HELD_OPEN.value,
                         track_ids=people_in_door,
-                        description=f"Door geofence occupied for {door_open_duration_seconds:.1f} seconds"
+                        description=f"Door geofence occupied for {door_open_duration_seconds:.1f} seconds",
+                        metadata={
+                            'is_tailgating': True,
+                        }
                     ))
                     self.last_door_alert_frame = self.frame_count
         else:
@@ -381,7 +369,7 @@ class TailgatingDetector(BaseDetector):
         
         return detections
     
-    def assume_first_authorized_detection(self) -> List[TailgateDetection]:
+    def assume_first_authorized_detection(self) -> List[DetectionEvent]:
         """Detection mode: first entry after door closes is authorized"""
         detections = []
         current_ids_with_overlap = {}
@@ -403,25 +391,25 @@ class TailgatingDetector(BaseDetector):
             if self.authorized_id is None:
                 # First entry after door closed - authorize
                 self.authorized_id = tid
-                detections.append(TailgateDetection(
+                detections.append(DetectionEvent(
                     detected=True,
-                    is_tailgating=False,
                     confidence=0.9,
                     event_type=EventType.VALID_ENTRY.value,
                     track_ids=[tid],
-                    description="Authorized entry after door closed"
+                    description="Authorized entry after door closed",
+                    metadata={'is_tailgating': False}
                 ))
             elif tid != self.authorized_id and tid not in self.unauthorized_ids:
                 # Additional entry while door open - tailgating
                 if overlap >= 0.75:
                     self.unauthorized_ids.add(tid)
-                    detections.append(TailgateDetection(
+                    detections.append(DetectionEvent(
                         detected=True,
-                        is_tailgating=True,
                         confidence=0.95,
                         event_type=EventType.TAILGATING.value,
                         track_ids=[tid],
-                        description=f"Tailgating: ID {tid} entered while door open (authorized: {self.authorized_id})"
+                        description=f"Tailgating: ID {tid} entered while door open (authorized: {self.authorized_id})",
+                        metadata={'is_tailgating': True}
                     ))
         
         # Check for suspicious entry (appeared inside geofence without crossing)
@@ -431,9 +419,9 @@ class TailgatingDetector(BaseDetector):
                 person and person.get('geofence_entry_frame') == person.get('first_seen_frame')):
                 # Person appeared inside geofence on first detection (suspicious)
                 self.flagged_suspicious_entries.add(tid)
-                detections.append(TailgateDetection(
+                detections.append(DetectionEvent(
                     detected=True,
-                    is_tailgating=True,
+                    metadata={'is_tailgating': True},
                     confidence=1.0,
                     event_type=EventType.GEOFENCE_BREACH.value,
                     track_ids=[tid],
@@ -442,7 +430,7 @@ class TailgatingDetector(BaseDetector):
         
         return detections
     
-    def pure_proximity_detection(self) -> List[TailgateDetection]:
+    def pure_proximity_detection(self) -> List[DetectionEvent]:
         """Detection mode: pure proximity-based detection without authorization assumptions"""
         detections = []
         current_frame = self.frame_count
@@ -493,9 +481,9 @@ class TailgatingDetector(BaseDetector):
             for group in tight_groups:
                 if len(group) >= 3:
                     # Large group detected
-                    detections.append(TailgateDetection(
+                    detections.append(DetectionEvent(
                         detected=True,
-                        is_tailgating=True,
+                        metadata={'is_tailgating': True},
                         confidence=0.7,
                         event_type=EventType.GROUP_TAILGATING.value,
                         track_ids=group,
@@ -513,9 +501,9 @@ class TailgatingDetector(BaseDetector):
                     time_gap_seconds = self.frames_to_seconds(time_gap_frames)
                     
                     if time_gap_seconds < self.suspicious_gap_threshold:
-                        detections.append(TailgateDetection(
+                        detections.append(DetectionEvent(
                             detected=True,
-                            is_tailgating=True,
+                            metadata={'is_tailgating': True},
                             confidence=0.6,
                             event_type=EventType.SUSPICIOUS_FOLLOWING.value,
                             track_ids=group,
@@ -665,7 +653,10 @@ class TailgatingDetector(BaseDetector):
         
         for detection in tailgate_detections:
             if tid in detection.track_ids and detection.detected:
-                return detection.is_tailgating, detection.track_ids
+                is_tailgating = False
+                if detection.metadata:
+                    is_tailgating = detection.metadata.get('is_tailgating', False)
+                return is_tailgating, detection.track_ids
         
         # Fallback to simple logic
         tids = {x[0] for x in self.tailgate_buffer}
@@ -674,21 +665,20 @@ class TailgatingDetector(BaseDetector):
         
         return False, []
     
-    def detect(self, tracked_objs) -> List[TailgateDetection]:
-        """Legacy method - calls analyze and converts back to TailgateDetection format"""
+    def detect(self, tracked_objs) -> List[DetectionEvent]:
+        """Legacy method - calls analyze and converts back to DetectionEvent format"""
         detection_events = self.analyze(tracked_objs)
         
-        # Convert back to TailgateDetection format for backward compatibility
+        # Convert back to DetectionEvent format for backward compatibility
         tailgate_detections = []
         for event in detection_events:
-            detection = TailgateDetection(
+            detection = DetectionEvent(
                 detected=True,
                 confidence=event.confidence,
                 event_type=event.event_type,
                 track_ids=event.track_ids,
                 description=event.description,
-                is_tailgating=event.event_type != EventType.VALID_ENTRY.value,
-                metadata=event.metadata
+                metadata={**(event.metadata or {}), 'is_tailgating': event.event_type != EventType.VALID_ENTRY.value}
             )
             tailgate_detections.append(detection)
         

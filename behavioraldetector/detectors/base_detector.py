@@ -30,7 +30,8 @@ class DetectionEvent:
     confidence: float
     track_ids: List[int]
     description: str
-    timestamp: float
+    detected: bool = False
+    timestamp: Optional[float] = None
     metadata: Optional[Dict[str, Any]] = None
 
 

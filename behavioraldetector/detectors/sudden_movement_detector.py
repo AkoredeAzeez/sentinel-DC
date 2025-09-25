@@ -5,19 +5,10 @@ Handles detection of sudden or unusual movement patterns
 
 import numpy as np
 from collections import defaultdict, deque
-from dataclasses import dataclass
 from typing import List, Dict, Optional, Tuple
 from utils import now_ts
+from .base_detector import DetectionEvent
 
-@dataclass
-class SuddenMovementDetection:
-    """Detection result for sudden movement behaviors"""
-    detected: bool
-    confidence: float
-    event_type: str
-    track_ids: List[int]
-    description: str
-    metadata: Optional[Dict] = None
 
 class SuddenMovementDetector:
     """Detects sudden or unusual movement patterns in tracked objects"""
@@ -161,7 +152,7 @@ class SuddenMovementDetector:
         
         return direction_change
     
-    def detect_speed_anomaly(self, track_id, speed, timestamp) -> Optional[SuddenMovementDetection]:
+    def detect_speed_anomaly(self, track_id, speed, timestamp) -> Optional[DetectionEvent]:
         """
         Detect sudden speed changes
         
@@ -182,7 +173,7 @@ class SuddenMovementDetector:
         if speed > self.vel_threshold_px_per_sec and last_speed < speed * 0.6:
             confidence = min(0.9, speed / self.vel_threshold_px_per_sec)
             
-            return SuddenMovementDetection(
+            return DetectionEvent(
                 detected=True,
                 confidence=confidence,
                 event_type="sudden_acceleration",
@@ -200,7 +191,7 @@ class SuddenMovementDetector:
         elif last_speed > self.vel_threshold_px_per_sec and speed < last_speed * 0.4:
             confidence = min(0.8, last_speed / self.vel_threshold_px_per_sec)
             
-            return SuddenMovementDetection(
+            return DetectionEvent(
                 detected=True,
                 confidence=confidence,
                 event_type="sudden_deceleration",
@@ -216,7 +207,7 @@ class SuddenMovementDetector:
         
         return None
     
-    def detect_direction_anomaly(self, track_id, direction_change) -> Optional[SuddenMovementDetection]:
+    def detect_direction_anomaly(self, track_id, direction_change) -> Optional[DetectionEvent]:
         """
         Detect sudden direction changes
         
@@ -236,7 +227,7 @@ class SuddenMovementDetector:
             confidence = 0.5 + (direction_change / 180.0) * 0.3 + speed_factor * 0.2
             confidence = min(0.9, confidence)
             
-            return SuddenMovementDetection(
+            return DetectionEvent(
                 detected=True,
                 confidence=confidence,
                 event_type="sudden_direction_change",
@@ -251,7 +242,7 @@ class SuddenMovementDetector:
         
         return None
     
-    def detect_erratic_movement(self, track_id, timestamp) -> Optional[SuddenMovementDetection]:
+    def detect_erratic_movement(self, track_id, timestamp) -> Optional[DetectionEvent]:
         """
         Detect erratic movement patterns
         
@@ -299,7 +290,7 @@ class SuddenMovementDetector:
                     erratic_score += 0.3
         
         if erratic_score >= 0.6:
-            return SuddenMovementDetection(
+            return DetectionEvent(
                 detected=True,
                 confidence=min(0.85, erratic_score),
                 event_type="erratic_movement",
@@ -315,7 +306,7 @@ class SuddenMovementDetector:
         
         return None
     
-    def detect_stationary_to_moving(self, track_id, speed, timestamp) -> Optional[SuddenMovementDetection]:
+    def detect_stationary_to_moving(self, track_id, speed, timestamp) -> Optional[DetectionEvent]:
         """
         Detect sudden movement from stationary state
         
@@ -338,7 +329,7 @@ class SuddenMovementDetector:
             
             confidence = min(0.8, speed / self.vel_threshold_px_per_sec)
             
-            return SuddenMovementDetection(
+            return DetectionEvent(
                 detected=True,
                 confidence=confidence,
                 event_type="stationary_to_moving",
@@ -387,7 +378,7 @@ class SuddenMovementDetector:
                     self.anomaly_scores.pop(tid, None)
                     self.sudden_movement_flags.discard(tid)
     
-    def detect(self, positions) -> List[SuddenMovementDetection]:
+    def detect(self, positions) -> List[DetectionEvent]:
         """
         Main detection method for sudden movement behaviors
         
@@ -395,7 +386,7 @@ class SuddenMovementDetector:
             positions: Dictionary of {track_id: deque of (x, y, timestamp) tuples}
             
         Returns:
-            List of SuddenMovementDetection objects
+            List of DetectionEvent objects
         """
         detections = []
         current_timestamp = now_ts()

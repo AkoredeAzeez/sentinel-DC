@@ -5,19 +5,10 @@ Handles detection of people staying in one area for extended periods
 
 import numpy as np
 from collections import defaultdict, deque
-from dataclasses import dataclass
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Tuple
 from utils import now_ts
+from .base_detector import DetectionEvent
 
-@dataclass
-class LoiteringDetection:
-    """Detection result for loitering behaviors"""
-    detected: bool
-    confidence: float
-    event_type: str
-    track_ids: List[int]
-    description: str
-    metadata: Optional[Dict] = None
 
 class LoiteringDetector:
     """Detects when people stay in one area for too long (loitering behavior)"""
@@ -268,7 +259,7 @@ class LoiteringDetector:
                 while history and history[0][2] < old_threshold:
                     history.popleft()
     
-    def detect(self, positions) -> List[LoiteringDetection]:
+    def detect(self, positions) -> List[DetectionEvent]:
         """
         Main detection method for loitering behaviors
         
@@ -316,7 +307,7 @@ class LoiteringDetector:
                 metrics = self.calculate_movement_metrics(history)
                 
                 # Create detection
-                detection = LoiteringDetection(
+                detection = DetectionEvent(
                     detected=True,
                     confidence=confidence,
                     event_type="loitering",
