@@ -86,3 +86,6 @@ class BaseDetector(ABC):
     def seconds_to_frames(self, seconds: float) -> int:
         """Convert seconds to frame count"""
         return int(seconds * self.fps)
+    
+    def reset(self):
+        pass
