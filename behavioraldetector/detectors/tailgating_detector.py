@@ -11,13 +11,17 @@ from typing import List, Dict, Tuple, Optional
 from utils import now_ts
 
 from .base_detector import BaseDetector, DetectionEvent, EventType
+from geofence.geofence_manager import GeofenceManager
+from geofence.interactive import InteractivePolygonGeofence
 
 
 class TailgatingDetector(BaseDetector):
     """Comprehensive tailgating detection using geofence-based approach"""
-    
-    def __init__(self, config: Dict, fps: float, mode: str = "assume_first_authorized", 
-                 door_geofence=None, frame_width: int = 640, frame_height: int = 480):
+    geofence_manager: Optional[GeofenceManager]
+
+    def __init__(self, config: Dict, fps: float, mode: str = "assume_first_authorized",
+                 door_geofence: Optional[GeofenceManager | InteractivePolygonGeofence] = None,
+                 frame_width: int = 640, frame_height: int = 480):
         """
         Initialize TailgatingDetector following BaseDetector interface
         
@@ -37,7 +41,7 @@ class TailgatingDetector(BaseDetector):
         self.frame_height = frame_height
         
         # Handle both GeofenceManager and direct geofence objects
-        if hasattr(door_geofence, 'door_geofence'):  # It's a GeofenceManager
+        if isinstance(door_geofence, GeofenceManager):
             self.geofence_manager = door_geofence
             self.door_geofence = door_geofence.door_geofence
             print(f"DEBUG: Using GeofenceManager, door_geofence: {self.door_geofence}")
@@ -48,7 +52,7 @@ class TailgatingDetector(BaseDetector):
         
         # Debug the geofence setup
         if self.door_geofence:
-            if hasattr(self.door_geofence, 'points'):
+            if self.door_geofence and self.door_geofence.points is not None:
                 print(f"DEBUG: Geofence has {len(self.door_geofence.points)} points: {self.door_geofence.points}")
             else:
                 print(f"DEBUG: Geofence object type: {type(self.door_geofence)}")
@@ -141,7 +145,6 @@ class TailgatingDetector(BaseDetector):
                 print(f"  - {detection.event_type}: {detection.description} (confidence: {detection.confidence:.2f})")
         
         for detection in tailgate_detections:
-            # Convert TailgateDetection to DetectionEvent
             event = DetectionEvent(
                 event_type=detection.event_type,
                 confidence=detection.confidence,
