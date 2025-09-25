@@ -13,7 +13,7 @@ from detectors import (
     SuddenMovementDetector
 )
 from detectors.base_detector import DetectionEvent
-from geofence.geofence1 import InteractivePolygonGeofence
+from geofence.interactive import InteractivePolygonGeofence
 
 
 class BehaviorManager:
