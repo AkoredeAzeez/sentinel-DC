@@ -37,6 +37,7 @@ def create_geofence_points(video_source, frame_width, frame_height):
     geofence = InteractivePolygonGeofence(video_source, frame_width, frame_height)
     
     if geofence.create_interactively():
+        assert geofence.points is not None and len(geofence.points) >= 3
         print(f"Geofence created successfully with {len(geofence.points)} points")
         print(f"Geofence points: {geofence.points}")
         
@@ -142,7 +143,7 @@ def main():
     
     # Initialize output video writer
     output_path = 'output_detected.mp4'
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+    fourcc = cv2.VideoWriter.fourcc(*'mp4v')
     out = cv2.VideoWriter(output_path, fourcc, fps, (frame_width, frame_height))
     
     if not out.isOpened():
