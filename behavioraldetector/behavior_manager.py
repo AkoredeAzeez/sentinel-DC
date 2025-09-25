@@ -8,14 +8,11 @@ import time
 from detectors import (
     BaseDetector, 
     TailgatingDetector, 
-    ClusteringDetector
-    # Note: Removed basic LoiteringDetector import
+    ClusteringDetector,
+    LoiteringDetector,
+    SuddenMovementDetector
 )
 from detectors.base_detector import DetectionEvent
-
-# Import our enhanced detectors
-from loitering_detector import LoiteringDetector, LoiteringDetection
-from sudden_movement_detector import SuddenMovementDetector
 from geofence.geofence1 import InteractivePolygonGeofence
 
 
