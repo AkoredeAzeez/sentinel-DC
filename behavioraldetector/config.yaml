@@ -1,6 +1,6 @@
-# input: "./samples/tailgating.mp4"
-# input: "./samples/robbery-close.mp4"
-input: "./samples/robbery-far.mp4"
+#input: "./samples/tailgating.mp4"
+input: "./samples/robbery-close.mp4"
+#input: "./samples/"
 yolo_weights: "yolo11n.pt"
 tracker:
   type: "deepsort"
