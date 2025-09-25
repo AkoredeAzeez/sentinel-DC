@@ -1,6 +1,6 @@
 """
 Refactored Behavior Manager - orchestrates multiple specialized detectors.
-Updated to use enhanced loitering detection with pattern analysis.
+Updated to use refactored LoiteringDetector that follows BaseDetector interface.
 """
 from typing import Iterable, List, Dict, Any
 from collections import deque
@@ -9,7 +9,7 @@ from detectors import (
     BaseDetector, 
     TailgatingDetector, 
     ClusteringDetector,
-    LoiteringDetector,
+    LoiteringDetector,  # Now follows BaseDetector interface
     SuddenMovementDetector
 )
 from detectors.base_detector import DetectionEvent
@@ -22,8 +22,7 @@ class BehaviorManager:
     
     This refactored version follows the Single Responsibility Principle by
     delegating specific detection tasks to specialized detector classes.
-    Updated with enhanced loitering detection that includes pattern analysis,
-    irregular behavior detection, and zone monitoring.
+    All detectors now follow the BaseDetector interface for consistency.
     """
     
     def __init__(self, config: Dict[str, Any], fps: float, 
@@ -46,10 +45,7 @@ class BehaviorManager:
         self.fps = fps
         self.frame_count = 0
         
-        # Position tracking for detectors that need historical data
-        self.position_tracker = {}
-        
-        # Initialize specialized detectors
+        # Initialize specialized detectors list
         self.detectors: List[BaseDetector] = []
         
         # Create GeofenceManager for door geofence
@@ -79,65 +75,20 @@ class BehaviorManager:
         )
         self.detectors.append(self.tailgating_detector)
         
-        # Enhanced loitering detector with pattern analysis
+        # Loitering detector - now follows BaseDetector interface
         self.loitering_detector = LoiteringDetector(config, fps)
-        # Note: Enhanced loitering detector doesn't follow BaseDetector interface
-        # so we don't add it to self.detectors list
+        self.detectors.append(self.loitering_detector)
         
         # Clustering detector
         self.clustering_detector = ClusteringDetector(config, fps, frame_width, frame_height)
         self.detectors.append(self.clustering_detector)
         
-        # Improved sudden movement detector
+        # Sudden movement detector
         self.sudden_movement_detector = SuddenMovementDetector(config, fps)
+        self.detectors.append(self.sudden_movement_detector)
+        
+        # Alert management
         self.active_alerts = []
-    
-    def _update_position_tracker(self, tracked_objects: List[Dict]):
-        """Update position tracking for detectors that need historical data"""
-        current_time = time.time()
-        
-        # Clear old tracks first
-        current_track_ids = {obj.get('track_id') for obj in tracked_objects if obj.get('track_id') is not None}
-        inactive_ids = set(self.position_tracker.keys()) - current_track_ids
-        for tid in inactive_ids:
-            del self.position_tracker[tid]
-        
-        # Update active tracks
-        for obj in tracked_objects:
-            track_id = obj.get('track_id')
-            if track_id is None:
-                continue
-                
-            # Get position (handle different possible keys)
-            x, y = None, None
-            if 'bbox' in obj:
-                # Calculate center from bbox [x, y, w, h]
-                bbox = obj['bbox']
-                x = bbox[0] + bbox[2] / 2
-                y = bbox[1] + bbox[3] / 2
-            elif 'center' in obj:
-                x, y = obj['center']
-            elif 'position' in obj:
-                x, y = obj['position']
-            elif 'x' in obj and 'y' in obj:
-                x, y = obj['x'], obj['y']
-            
-            if x is not None and y is not None:
-                # Initialize deque for new tracks
-                if track_id not in self.position_tracker:
-                    self.position_tracker[track_id] = deque(maxlen=200)  # Increased for pattern analysis
-                
-                # Add position with timestamp
-                self.position_tracker[track_id].append((x, y, current_time))
-    
-    def _convert_position_tracker_to_loitering_format(self) -> Dict[int, List]:
-        """Convert position tracker format to what EnhancedLoiteringDetector expects"""
-        loitering_positions = {}
-        for track_id, positions in self.position_tracker.items():
-            if len(positions) > 0:
-                # Enhanced loitering detector expects list of (x, y, timestamp) tuples
-                loitering_positions[track_id] = list(positions)
-        return loitering_positions
     
     def analyze(self, tracked_objects: List[Dict]) -> List[Dict[str, Any]]:
         """
@@ -152,32 +103,21 @@ class BehaviorManager:
         self.frame_count += 1
         all_events = []
         
-        # Update position tracking for detectors that need historical data
-        self._update_position_tracker(tracked_objects)
-        
-        # Run standard detectors that follow DetectionEvent interface
+        # Run all detectors that follow DetectionEvent interface
         for detector in self.detectors:
             detector_events = detector.analyze(tracked_objects)
             all_events.extend(detector_events)
         
-        # Run enhanced loitering detector separately
-        loitering_positions = self._convert_position_tracker_to_loitering_format()
-        loitering_detections = self.loitering_detector.detect(loitering_positions)
-        
-        # Run improved sudden movement detector separately
-        sudden_movement_detections = self.sudden_movement_detector.detect(self.position_tracker)
-        
         # Convert all events to legacy format for backward compatibility
         legacy_events = []
         
-        # Handle DetectionEvent objects from standard detectors
         for event in all_events:
             if hasattr(event, 'event_type'):  # DetectionEvent object
                 legacy_event = {
                     "type": event.event_type,
                     "confidence": event.confidence,
                     "description": event.description,
-                    "ts": event.timestamp
+                    "ts": event.timestamp if event.timestamp else time.time()
                 }
                 
                 # Handle track_ids vs track_id for backward compatibility
@@ -192,60 +132,6 @@ class BehaviorManager:
                 
                 legacy_events.append(legacy_event)
         
-        # Handle LoiteringDetection objects from enhanced detector
-        for detection in loitering_detections:
-            legacy_event = {
-                "type": detection.event_type,
-                "confidence": detection.confidence,
-                "description": detection.description,
-                "ts": time.time()  # LoiteringDetection doesn't include timestamp
-            }
-            
-            # Handle track_ids vs track_id for backward compatibility
-            if len(detection.track_ids) == 1:
-                legacy_event["track_id"] = detection.track_ids[0]
-            else:
-                legacy_event["track_ids"] = detection.track_ids
-            
-            # Add enhanced metadata from loitering detection
-            if detection.metadata:
-                # Include rich metadata from pattern analysis
-                metadata_copy = detection.metadata.copy()
-                
-                # Convert some metadata for better readability
-                if 'recent_patterns' in metadata_copy:
-                    metadata_copy['pattern_history'] = ', '.join(metadata_copy['recent_patterns'][-3:])
-                
-                if 'detection_reasons' in metadata_copy:
-                    metadata_copy['reasons'] = ', '.join(metadata_copy['detection_reasons'])
-                
-                legacy_event.update(metadata_copy)
-            
-            legacy_events.append(legacy_event)
-        
-        # Handle SuddenMovementDetection objects from improved detector
-        for detection in sudden_movement_detections:
-            legacy_event = {
-                "type": detection.event_type,
-                "confidence": detection.confidence,
-                "description": detection.description,
-                "ts": detection.metadata.get('timestamp') if detection.metadata else time.time()
-            }
-            
-            # Handle track_ids vs track_id for backward compatibility
-            if len(detection.track_ids) == 1:
-                legacy_event["track_id"] = detection.track_ids[0]
-            else:
-                legacy_event["track_ids"] = detection.track_ids
-            
-            # Add metadata if present
-            if detection.metadata:
-                # Exclude timestamp from metadata since it's already in 'ts'
-                metadata = {k: v for k, v in detection.metadata.items() if k != 'timestamp'}
-                legacy_event.update(metadata)
-            
-            legacy_events.append(legacy_event)
-        
         return legacy_events
     
     def get_geofence_status(self) -> Dict[str, Any]:
@@ -258,8 +144,6 @@ class BehaviorManager:
     
     def set_door_geofence_points(self, points: List[tuple]):
         """Set door geofence points"""
-        #print(f"DEBUG: BehaviorManager.set_door_geofence_points called with: {points}")
-        
         # Create geofence object if it doesn't exist
         if self.geofence_manager.door_geofence is None:
             print("DEBUG: Creating new geofence object")
@@ -283,20 +167,21 @@ class BehaviorManager:
             print("DEBUG: Interactive geofence setup complete, detector updated")
         return success
     
-    # Enhanced status methods
+    # Status methods for individual detectors
     def get_loitering_status(self) -> Dict:
-        """Get detailed status from enhanced loitering detector"""
+        """Get detailed status from loitering detector"""
         return self.loitering_detector.get_status()
     
     def get_sudden_movement_status(self) -> Dict:
-        """Get status of the improved sudden movement detector"""
-        return self.sudden_movement_detector.get_status()
+        """Get status of the sudden movement detector"""
+        if hasattr(self.sudden_movement_detector, 'get_status'):
+            return self.sudden_movement_detector.get_status()
+        return {}
     
     def get_comprehensive_status(self) -> Dict[str, Any]:
         """Get comprehensive status from all detectors"""
         status = {
             'frame_count': self.frame_count,
-            'tracked_objects': len(self.position_tracker),
             'geofence': self.get_geofence_status(),
             'loitering': self.get_loitering_status(),
             'sudden_movement': self.get_sudden_movement_status()
@@ -310,19 +195,11 @@ class BehaviorManager:
     
     def reset_all_detectors(self):
         """Reset all detector states"""
-        # Reset standard detectors
+        # Reset all detectors
         for detector in self.detectors:
-            if hasattr(detector, 'reset'):
-                detector.reset()
+            detector.reset()
         
-        # Reset enhanced detectors
-        self.loitering_detector.reset()
-        
-        if hasattr(self.sudden_movement_detector, 'reset'):
-            self.sudden_movement_detector.reset()
-        
-        # Clear position tracker
-        self.position_tracker.clear()
+        # Clear tracking data
         self.frame_count = 0
     
     def reset_active_alerts(self):
@@ -363,12 +240,6 @@ def get_geofence_assume_first_config():
             'spatial_spread_px': 50,
             'movement_threshold_px': 30,
             'alert_interval_sec': 30,
-            
-            # Enhanced pattern analysis parameters
-            'pattern_analysis_window': 50,
-            'irregular_threshold': 0.4,
-            'suspicious_threshold': 0.6,
-            'multi_pattern_window': 100
         },
         'sudden_movement': {
             # Improved sudden movement settings
@@ -410,12 +281,6 @@ def get_geofence_pure_proximity_config():
             'spatial_spread_px': 40,                # Tighter containment
             'movement_threshold_px': 25,
             'alert_interval_sec': 25,
-            
-            # Enhanced parameters for close quarters
-            'pattern_analysis_window': 40,
-            'irregular_threshold': 0.3,             # More sensitive
-            'suspicious_threshold': 0.5,            # More sensitive
-            'multi_pattern_window': 80
         },
         'sudden_movement': {
             # More sensitive settings for close proximity scenarios
@@ -458,12 +323,6 @@ def get_high_security_config():
             'spatial_spread_px': 30,                # Very tight containment
             'movement_threshold_px': 20,
             'alert_interval_sec': 15,
-            
-            # Enhanced parameters for maximum sensitivity
-            'pattern_analysis_window': 30,
-            'irregular_threshold': 0.25,            # Very sensitive
-            'suspicious_threshold': 0.4,            # Very sensitive
-            'multi_pattern_window': 60
         },
         'sudden_movement': {
             # Very sensitive sudden movement detection
@@ -482,7 +341,7 @@ def get_high_security_config():
 
 # Example usage
 if __name__ == "__main__":
-    # Create behavior manager with enhanced loitering detection
+    # Create behavior manager with refactored loitering detection
     cfg = get_geofence_assume_first_config()
     behavior_manager = BehaviorManager(
         cfg, 
@@ -492,31 +351,15 @@ if __name__ == "__main__":
         frame_height=480
     )
     
-    print("Enhanced BehaviorManager initialized with advanced pattern analysis:")
-    print(f"- {len(behavior_manager.detectors)} standard detectors loaded")
-    print("- Enhanced LoiteringDetector with:")
-    print("  * Pattern analysis (pacing, circling, irregular movement)")
-    print("  * Spatial entropy calculations")
-    print("  * Zone-based behavior analysis")
-    print("  * Multi-factor confidence scoring")
-    print("  * Temporal irregularity detection")
-    print("- Improved SuddenMovementDetector")
-    print("- Tailgating detection with geofence support")
-    print("- Clustering detection")
+    print("Refactored BehaviorManager initialized:")
+    print(f"- {len(behavior_manager.detectors)} detectors loaded (all following BaseDetector interface)")
+    print("- LoiteringDetector now integrated into standard detector pipeline")
+    print("- Simplified architecture with consistent event handling")
+    print("- All detectors produce DetectionEvent objects")
     
-    # Show enhanced loitering configuration
+    # Show loitering configuration
     loiter_config = cfg['loiter']
-    print(f"\nEnhanced Loitering Settings:")
+    print(f"\nLoitering Settings:")
     print(f"- Time threshold: {loiter_config['time_seconds']}s")
     print(f"- Spatial spread: {loiter_config['spatial_spread_px']}px")
-    print(f"- Pattern window: {loiter_config['pattern_analysis_window']} positions")
-    print(f"- Irregular threshold: {loiter_config['irregular_threshold']}")
-    print(f"- Suspicious threshold: {loiter_config['suspicious_threshold']}")
     print(f"- Alert interval: {loiter_config['alert_interval_sec']}s")
-    
-    # Demonstrate status retrieval
-    print(f"\nStatus methods available:")
-    print("- get_comprehensive_status(): Complete system overview")
-    print("- get_loitering_status(): Detailed loitering analysis")
-    print("- get_sudden_movement_status(): Movement detection state")
-    print("- get_geofence_status(): Tailgating/geofence information")

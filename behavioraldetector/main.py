@@ -1,8 +1,9 @@
 import cv2, yaml
 from ultralytics import YOLO
-from behavior_manager import BehaviorManager
+from behavior_manager import BehaviorManager, get_geofence_assume_first_config, get_geofence_pure_proximity_config, get_high_security_config
 from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
+
 def load_config(path="config.yaml"):
     with open(path, "r") as f:
         return yaml.safe_load(f)
@@ -23,6 +24,24 @@ def ask_for_doors():
             return False
         else:
             print("Please enter 'y' for yes or 'n' for no.")
+
+def ask_for_security_level():
+    """Ask user about desired security level"""
+    print("\nSelect security level:")
+    print("1. Standard (assume_first_authorized)")
+    print("2. Proximity-based (pure_proximity)")  
+    print("3. High security (aggressive detection)")
+    
+    while True:
+        choice = input("Enter choice (1-3): ").strip()
+        if choice == '1':
+            return 'standard', get_geofence_assume_first_config()
+        elif choice == '2':
+            return 'proximity', get_geofence_pure_proximity_config()
+        elif choice == '3':
+            return 'high_security', get_high_security_config()
+        else:
+            print("Please enter 1, 2, or 3.")
 
 def create_geofence_points(video_source, frame_width, frame_height):
     """
@@ -58,7 +77,7 @@ def create_geofence_points(video_source, frame_width, frame_height):
         print("Geofence creation failed or was cancelled")
         return None
 
-def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_width, frame_height):
+def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_width, frame_height, security_mode):
     """
     Initialize BehaviorManager with consistent configuration
     
@@ -69,17 +88,25 @@ def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_widt
         geofence_points: List of geofence points or None
         frame_width: Frame width
         frame_height: Frame height
+        security_mode: Security level string
         
     Returns:
         Initialized BehaviorManager instance
     """
+    # Determine tailgating mode based on security level
+    tailgating_mode = "assume_first_authorized"
+    if security_mode == 'proximity':
+        tailgating_mode = "pure_proximity"
+    elif security_mode == 'high_security':
+        tailgating_mode = "assume_first_authorized"  # Can be adjusted based on needs
+    
     if has_doors and geofence_points:
         # Initialize with door monitoring and geofence
-        print("Initializing BehaviorManager with door monitoring and geofence...")
+        print(f"Initializing BehaviorManager with door monitoring and geofence (mode: {tailgating_mode})...")
         bm = BehaviorManager(
             cfg, 
             fps, 
-            mode="assume_first_authorized",
+            mode=tailgating_mode,
             door_geofence_points=geofence_points,
             frame_width=frame_width,
             frame_height=frame_height
@@ -88,11 +115,11 @@ def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_widt
         
     elif has_doors:
         # Initialize with door monitoring but no geofence
-        print("Initializing BehaviorManager with door monitoring (no geofence)...")
+        print(f"Initializing BehaviorManager with door monitoring (no geofence, mode: {tailgating_mode})...")
         bm = BehaviorManager(
             cfg, 
             fps, 
-            mode="assume_first_authorized",
+            mode=tailgating_mode,
             frame_width=frame_width, 
             frame_height=frame_height
         )
@@ -114,8 +141,9 @@ def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_widt
 def main():
     cfg = load_config()
     
-    # Ask user about doors at the beginning
+    # Ask user about doors and security level
     has_doors = ask_for_doors()
+    security_mode, behavior_cfg = ask_for_security_level()
     
     # Initialize video capture
     cap = cv2.VideoCapture(cfg['input'])
@@ -160,8 +188,9 @@ def main():
     # Initialize YOLO model
     model = YOLO(cfg['yolo_weights'])
     
-    # Initialize BehaviorManager with consistent parameters
-    bm = initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_width, frame_height)
+    # Initialize BehaviorManager with selected configuration
+    bm = initialize_behavior_manager(behavior_cfg, fps, has_doors, geofence_points, 
+                                   frame_width, frame_height, security_mode)
     
     # Display initialization summary
     print(f"\n{'='*50}")
@@ -170,11 +199,34 @@ def main():
     print(f"Video source: {cfg['input']}")
     print(f"Frame dimensions: {frame_width}x{frame_height}")
     print(f"FPS: {fps:.2f}")
+    print(f"Security mode: {security_mode}")
     print(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
     print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
     if geofence_points:
         print(f"Geofence points: {len(geofence_points)} points")
     print(f"Output: {output_path}")
+    
+    # Show detector configuration summary
+    print("\nActive Detectors:")
+    print(f"- {len(bm.detectors)} detectors loaded")
+    for i, detector in enumerate(bm.detectors):
+        detector_name = detector.__class__.__name__
+        print(f"  {i+1}. {detector_name}")
+    
+    # Show key parameters for current security level
+    print(f"\nSecurity Level '{security_mode.upper()}' Parameters:")
+    if 'loiter' in behavior_cfg:
+        loiter_cfg = behavior_cfg['loiter']
+        print(f"- Loitering time threshold: {loiter_cfg['time_seconds']}s")
+        print(f"- Loitering spatial threshold: {loiter_cfg['spatial_spread_px']}px")
+    if 'sudden_movement' in behavior_cfg:
+        sudden_cfg = behavior_cfg['sudden_movement']
+        print(f"- Sudden movement threshold: {sudden_cfg['vel_threshold_px_per_sec']}px/s")
+    if 'clustering' in behavior_cfg:
+        cluster_cfg = behavior_cfg['clustering']
+        print(f"- Clustering group size: {cluster_cfg['group_size']} people")
+        print(f"- Clustering radius: {cluster_cfg['radius_px']}px")
+    
     print(f"{'='*50}")
     print("Press 'q' to quit processing\n")
 
@@ -238,7 +290,7 @@ def main():
                             'cls': cls
                         })
             
-            # Run behavior analysis
+            # Run behavior analysis (now all detectors are unified)
             try:
                 events = bm.analyze(tracked) if tracked else []
             except Exception as e:
@@ -276,7 +328,7 @@ def main():
             
             bm.reset_active_alerts()
             
-            # Process new events
+            # Process new events (simplified since all events now follow same format)
             for e in events:
                 track_ids = e.get('track_ids', [e.get('track_id')] if e.get('track_id') is not None else [])
                 msg = ""
@@ -293,6 +345,11 @@ def main():
                     msg = f"CLUSTERING DETECTED: IDs {track_ids}"
                 elif event_type == 'loitering':
                     msg = f"LOITERING DETECTED: ID {track_ids[0] if track_ids else 'Unknown'}"
+                    # Add enhanced loitering info if available
+                    if 'duration' in e:
+                        msg += f" (Duration: {e['duration']:.1f}s)"
+                    if 'zone_id' in e and e['zone_id'] is not None:
+                        msg += f" [Zone {e['zone_id']}]"
                 elif event_type in ['sudden_movement', 'sudden_acceleration', 'erratic_movement']:
                     msg = f"{event_type.upper().replace('_', ' ')}: ID {track_ids[0] if track_ids else 'Unknown'}"
                 
@@ -309,7 +366,7 @@ def main():
             status_color = (255, 255, 255)  # White text
             
             # System status
-            mode_text = f"Door Monitoring: {'ON' if has_doors else 'OFF'}"
+            mode_text = f"Security: {security_mode.upper()} | Doors: {'ON' if has_doors else 'OFF'}"
             cv2.putText(frame, mode_text, (10, status_y), 
                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, status_color, 2)
             status_y += 25
@@ -324,7 +381,7 @@ def main():
             status_y += 25
             
             # Frame info
-            cv2.putText(frame, f"Frame: {frame_idx}, Objects: {len(tracked)}", 
+            cv2.putText(frame, f"Frame: {frame_idx}, Objects: {len(tracked)}, Detectors: {len(bm.detectors)}", 
                        (10, status_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
             status_y += 25
             
@@ -379,17 +436,30 @@ def main():
         out.release()
         cv2.destroyAllWindows()
         
-        # Final summary
+        # Final summary with comprehensive status
         print(f"\n{'='*50}")
         print("PROCESSING SUMMARY")
         print(f"{'='*50}")
         print(f"Total frames processed: {frame_idx}")
         print(f"Processing errors: {processing_errors}")
         print(f"Output video saved: {output_path}")
+        print(f"Security mode: {security_mode}")
         print(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
         print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
-        if hasattr(bm, 'active_alerts'):
-            print(f"Active alerts at end: {len(bm.active_alerts)}")
+        
+        # Get final status from behavior manager
+        try:
+            final_status = bm.get_comprehensive_status()
+            print(f"\nFinal Detector Status:")
+            if 'loitering' in final_status:
+                loiter_status = final_status['loitering']
+                print(f"- Loitering: {loiter_status['active_loiterers']} active loiterers")
+            if 'sudden_movement' in final_status:
+                print(f"- Movement detection active")
+            print(f"- Total active alerts: {len(bm.active_alerts)}")
+        except Exception as e:
+            print(f"Error getting final status: {e}")
+            
         print(f"{'='*50}")
 
 if __name__ == "__main__":
