@@ -259,7 +259,8 @@ def main():
                     conf=0.35,
                     verbose=False, 
                     persist=True,
-                    tracker="tracker_configs/botsort_modified.yaml"
+                    tracker="tracker_configs/botsort_modified.yaml",
+                    classes=[0]
                 )[0]
             except Exception as e:
                 print(f"YOLO tracking error on frame {frame_idx}: {e}")
