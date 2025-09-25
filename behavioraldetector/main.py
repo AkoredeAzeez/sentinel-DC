@@ -128,6 +128,12 @@ def main():
     frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     
+    # Display scaling configuration
+    display_scale = cfg.get('display_scale', 1.0)  # Default no scaling
+    display_scale = max(0.1, min(2.0, display_scale))  # Clamp between 0.1 and 2.0
+    display_width = int(frame_width * display_scale)
+    display_height = int(frame_height * display_scale)
+    
     print(f"Video properties: {frame_width}x{frame_height} @ {fps:.2f}fps")
     
     # Create geofence if doors are present
@@ -342,8 +348,14 @@ def main():
             # Write frame to output video
             out.write(frame)
             
+            # Create display frame
+            if abs(display_scale - 1.0) > 0.01: # scale only if significantly different
+                display_frame = cv2.resize(frame, (display_width, display_height), interpolation=cv2.INTER_LINEAR)
+            else:
+                display_frame = frame
+            
             # Display frame
-            cv2.imshow("Behavior Detection System", frame)
+            cv2.imshow("Behavior Detection System", display_frame)
             
             # Check for quit command
             key = cv2.waitKey(1) & 0xFF
