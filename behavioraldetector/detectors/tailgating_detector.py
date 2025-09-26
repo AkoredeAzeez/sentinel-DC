@@ -200,8 +200,8 @@ class TailgatingDetector(BaseDetector):
         Returns: percentage of edge points inside geofence (0.0 to 1.0)
         """
         if not self.door_geofence or not hasattr(self.door_geofence, 'points'):
-            # Fallback to Y-threshold method
-            return 1.0 if tlbr[0] > self.door_threshold_y else 0.0
+            # No geofence defined - return 0.0 (no overlap)
+            return 0.0
             
         top, left, bottom, right = tlbr
         num_points = 20
