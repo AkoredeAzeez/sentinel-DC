@@ -7,18 +7,18 @@ import numpy as np
 import time
 from collections import defaultdict, deque
 from typing import List, Dict, Optional, Tuple
-from utils import now_ts
 
 from .base_detector import BaseDetector, DetectionEvent, EventType
 from geofence.geofence_manager import GeofenceManager
 from geofence.interactive import InteractivePolygonGeofence
+from .timer import Timer
 
 
 class TailgatingDetector(BaseDetector):
     """Comprehensive tailgating detection using geofence-based approach"""
     geofence_manager: Optional[GeofenceManager]
 
-    def __init__(self, config: Dict, fps: float, mode: str = "assume_first_authorized",
+    def __init__(self, config: Dict, timer: Timer, mode: str = "assume_first_authorized",
                  door_geofence: Optional[GeofenceManager | InteractivePolygonGeofence] = None,
                  frame_width: int = 640, frame_height: int = 480):
         """
@@ -26,13 +26,13 @@ class TailgatingDetector(BaseDetector):
         
         Args:
             config: Configuration dictionary with tailgating parameters
-            fps: Frames per second for time calculations
+            timer: Timer object for time calculations
             mode: "assume_first_authorized" or "pure_proximity"
             door_geofence: Geofence object or GeofenceManager for door area detection
             frame_width: Frame width for fallback calculations
             frame_height: Frame height for fallback calculations
         """
-        super().__init__(config, fps)
+        super().__init__(config, timer)
         
         self.cfg = config.get('tailgating', {})
         self.mode = mode
@@ -69,10 +69,10 @@ class TailgatingDetector(BaseDetector):
         self.door_alert_interval = self.cfg.get('door_alert_interval', 10.0)
         
         # Convert time-based thresholds to frame-based
-        self.tailgating_time_threshold_frames = self.seconds_to_frames(self.tailgating_time_threshold)
-        self.door_open_timeout_frames = self.seconds_to_frames(self.door_open_timeout)
-        self.group_formation_time_frames = self.seconds_to_frames(self.group_formation_time)
-        self.door_alert_interval_frames = self.seconds_to_frames(self.door_alert_interval)
+        self.tailgating_time_threshold_frames = self.timer.seconds_to_frames(self.tailgating_time_threshold)
+        self.door_open_timeout_frames = self.timer.seconds_to_frames(self.door_open_timeout)
+        self.group_formation_time_frames = self.timer.seconds_to_frames(self.group_formation_time)
+        self.door_alert_interval_frames = self.timer.seconds_to_frames(self.door_alert_interval)
         
         # Person tracking state
         self.tailgate_persons = {}
@@ -106,12 +106,11 @@ class TailgatingDetector(BaseDetector):
         Returns:
             List of DetectionEvent objects
         """
-        self.update_frame_count()
         detection_events = []
         
         # Debug logging every 30 frames
-        if self.frame_count % 30 == 0:
-            print(f"Frame {self.frame_count}: Processing {len(tracked_objects)} tracked objects")
+        if self.timer.frame % 30 == 0:
+            print(f"Frame {self.timer.frame}: Processing {len(tracked_objects)} tracked objects")
             print(f"People in geofence: {len(self.people_in_door_geofence)}")
             print(f"Total tracked people: {len(self.tailgate_persons)}")
         
@@ -140,7 +139,7 @@ class TailgatingDetector(BaseDetector):
         
         # Log any detections
         if tailgate_detections:
-            print(f"DETECTION at frame {self.frame_count}: {len(tailgate_detections)} events")
+            print(f"DETECTION at frame {self.timer.frame}: {len(tailgate_detections)} events")
             for detection in tailgate_detections:
                 print(f"  - {detection.event_type}: {detection.description} (confidence: {detection.confidence:.2f})")
         
@@ -150,7 +149,7 @@ class TailgatingDetector(BaseDetector):
                 confidence=detection.confidence,
                 track_ids=detection.track_ids,
                 description=detection.description,
-                timestamp=time.time(),
+                timestamp=self.timer.time(),
                 metadata=detection.metadata or {}
             )
             detection_events.append(event)
@@ -184,7 +183,7 @@ class TailgatingDetector(BaseDetector):
         self.door_was_closed = True
         self.authorized_id = None
         self.unauthorized_ids = set()
-        self.last_door_closed_frame = self.frame_count
+        self.last_door_closed_frame = self.timer.frame
     
     def update_door_state(self):
         """Update door state based on geofence occupancy"""
@@ -226,9 +225,9 @@ class TailgatingDetector(BaseDetector):
         
         if track_id not in self.tailgate_persons:
             self.tailgate_persons[track_id] = {
-                'first_seen_frame': self.frame_count,
-                'last_seen_frame': self.frame_count,
-                'center_history': [(cx, cy, self.frame_count)],
+                'first_seen_frame': self.timer.frame,
+                'last_seen_frame': self.timer.frame,
+                'center_history': [(cx, cy, self.timer.frame)],
                 'crossed_threshold': False,
                 'entry_authorized': False,
                 'is_entering': False,
@@ -238,12 +237,12 @@ class TailgatingDetector(BaseDetector):
                 'following_someone': False,
                 'being_followed': False,
                 'in_door_geofence': is_in_door_zone,
-                'geofence_entry_frame': self.frame_count if is_in_door_zone else None
+                'geofence_entry_frame': self.timer.frame if is_in_door_zone else None
             }
         else:
             person = self.tailgate_persons[track_id]
-            person['last_seen_frame'] = self.frame_count
-            person['center_history'].append((cx, cy, self.frame_count))
+            person['last_seen_frame'] = self.timer.frame
+            person['center_history'].append((cx, cy, self.timer.frame))
             
             # Keep only recent history
             if len(person['center_history']) > 10:
@@ -252,7 +251,7 @@ class TailgatingDetector(BaseDetector):
             # Calculate velocity (frame-based)
             if len(person['center_history']) >= 2:
                 prev_x, prev_y, prev_frame = person['center_history'][-2]
-                frame_diff = max(1, self.frame_count - prev_frame)
+                frame_diff = max(1, self.timer.frame - prev_frame)
                 person['velocity'] = ((cx - prev_x) / frame_diff, (cy - prev_y) / frame_diff)
             
             # Handle geofence entry/exit
@@ -261,19 +260,19 @@ class TailgatingDetector(BaseDetector):
             
             # Check for geofence entry (crossing into door area)
             if not was_in_geofence and is_in_door_zone:
-                person['geofence_entry_frame'] = self.frame_count
+                person['geofence_entry_frame'] = self.timer.frame
                 person['crossed_threshold'] = True
-                person['entry_order_frame'] = self.frame_count
+                person['entry_order_frame'] = self.timer.frame
                 
                 # Determine entry direction based on velocity
                 person['is_entering'] = (abs(person['velocity'][0]) > abs(person['velocity'][1]) or 
                                        person['velocity'][1] > 0)
                 
-                print(f"Person {track_id} entered door geofence at frame {self.frame_count}")
+                print(f"Person {track_id} entered door geofence at frame {self.timer.frame}")
             
             # Track geofence history
             self.people_geofence_history[track_id].append({
-                'frame': self.frame_count,
+                'frame': self.timer.frame,
                 'in_geofence': is_in_door_zone,
                 'position': (cx, cy)
             })
@@ -296,7 +295,7 @@ class TailgatingDetector(BaseDetector):
         Returns list of (follower_id, leader_id, confidence)
         """
         following_pairs = []
-        current_frame = self.frame_count
+        current_frame = self.timer.frame
         
         # Get people who entered the geofence recently
         recent_entrants = [
@@ -323,7 +322,7 @@ class TailgatingDetector(BaseDetector):
                 
                 # Check timing (how quickly did follower follow leader)
                 time_gap_frames = follower['geofence_entry_frame'] - leader['geofence_entry_frame']
-                time_gap_seconds = self.frames_to_seconds(time_gap_frames)
+                time_gap_seconds = self.timer.frames_to_seconds(time_gap_frames)
                 
                 # Calculate confidence based on distance and timing
                 distance_score = max(0, 1 - (distance / self.following_distance_threshold))
@@ -342,16 +341,16 @@ class TailgatingDetector(BaseDetector):
         
         if len(people_in_door) > 0:
             if self.door_open_since_frame is None:
-                self.door_open_since_frame = self.frame_count
+                self.door_open_since_frame = self.timer.frame
                 self.last_door_alert_frame = None
             
             # Check if door has been open long enough
-            door_open_duration_frames = self.frame_count - self.door_open_since_frame
-            door_open_duration_seconds = self.frames_to_seconds(door_open_duration_frames)
+            door_open_duration_frames = self.timer.frame - self.door_open_since_frame
+            door_open_duration_seconds = self.timer.frames_to_seconds(door_open_duration_frames)
            
             if door_open_duration_frames >= self.door_open_timeout_frames:
                 should_alert = (self.last_door_alert_frame is None or 
-                              (self.frame_count - self.last_door_alert_frame) >= self.door_alert_interval_frames)
+                              (self.timer.frame - self.last_door_alert_frame) >= self.door_alert_interval_frames)
                 
                 if should_alert:
                     detections.append(DetectionEvent(
@@ -364,7 +363,7 @@ class TailgatingDetector(BaseDetector):
                             'is_tailgating': True,
                         }
                     ))
-                    self.last_door_alert_frame = self.frame_count
+                    self.last_door_alert_frame = self.timer.frame
         else:
             # Door is clear, reset timers
             self.door_open_since_frame = None
@@ -436,7 +435,7 @@ class TailgatingDetector(BaseDetector):
     def pure_proximity_detection(self) -> List[DetectionEvent]:
         """Detection mode: pure proximity-based detection without authorization assumptions"""
         detections = []
-        current_frame = self.frame_count
+        current_frame = self.timer.frame
         
         # Get recent geofence entrants
         recent_entrants = [
@@ -501,7 +500,7 @@ class TailgatingDetector(BaseDetector):
                     frame1 = person1.get('geofence_entry_frame', 0)
                     frame2 = person2.get('geofence_entry_frame', 0)
                     time_gap_frames = abs(frame1 - frame2)
-                    time_gap_seconds = self.frames_to_seconds(time_gap_frames)
+                    time_gap_seconds = self.timer.frames_to_seconds(time_gap_frames)
                     
                     if time_gap_seconds < self.suspicious_gap_threshold:
                         detections.append(DetectionEvent(
@@ -517,12 +516,12 @@ class TailgatingDetector(BaseDetector):
     
     def cleanup_old_data(self):
         """Clean up old tracking data to prevent memory leaks"""
-        cleanup_frame_threshold = self.seconds_to_frames(15.0)
+        cleanup_frame_threshold = self.timer.seconds_to_frames(15.0)
         
         # Clean up person tracking data
         self.tailgate_persons = {
             tid: person for tid, person in self.tailgate_persons.items()
-            if self.frame_count - person['last_seen_frame'] < cleanup_frame_threshold
+            if self.timer.frame - person['last_seen_frame'] < cleanup_frame_threshold
         }
         
         # Clean up geofence tracking
@@ -615,7 +614,7 @@ class TailgatingDetector(BaseDetector):
             'unauthorized_count': len(getattr(self, 'unauthorized_ids', set())),
             'door_state': 'closed' if getattr(self, 'door_was_closed', True) else 'open',
             'door_open_duration': (
-                self.frames_to_seconds(self.frame_count - self.door_open_since_frame)
+                self.timer.frames_to_seconds(self.timer.frame - self.door_open_since_frame)
                 if self.door_open_since_frame else 0
             ),
             'geofence_defined': self.door_geofence is not None and hasattr(self.door_geofence, 'points')
@@ -624,7 +623,7 @@ class TailgatingDetector(BaseDetector):
     # Legacy compatibility methods
     def register_entry_line(self, tid):
         """Legacy method for backward compatibility with existing code"""
-        ts = now_ts()
+        ts = self.timer.time()
         if self.tailgate_persons.get(tid):
             cx, cy = self.tailgate_persons[tid]['center_history'][-1][:2]
         else:

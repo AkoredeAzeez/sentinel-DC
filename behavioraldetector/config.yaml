@@ -1,5 +1,5 @@
-input: "./samples/tailgating.mp4"
-#input: "./samples/robbery-close.mp4"
+#input: "./samples/tailgating.mp4"
+input: "./samples/robbery-close.mp4"
 #input: "./samples/"
 yolo_weights: "yolo11n.pt"
 tracker:
@@ -37,4 +37,4 @@ frame_rate_override: 0
 
 # Set to a value less than 1.0 for high resolution videos
 # Does not affect model processing or output video
-display_scale: 0.5
+display_scale: 1.0
