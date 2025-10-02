@@ -4,7 +4,7 @@ Handles detection of sudden or unusual movement patterns
 """
 
 import numpy as np
-import time
+from .timer import Timer
 from collections import defaultdict, deque
 from typing import List, Dict, Optional, Tuple
 from .base_detector import BaseDetector, DetectionEvent
@@ -13,7 +13,7 @@ from .base_detector import BaseDetector, DetectionEvent
 class SuddenMovementDetector(BaseDetector):
     """Detects sudden or unusual movement patterns in tracked objects"""
     
-    def __init__(self, config: Dict, fps: float):
+    def __init__(self, config: Dict, timer: Timer):
         """
         Initialize SuddenMovementDetector
         
@@ -21,7 +21,7 @@ class SuddenMovementDetector(BaseDetector):
             config: Full configuration dictionary
             fps: Frames per second for time and velocity calculations
         """
-        super().__init__(config, fps)
+        super().__init__(config, timer)
         
         # Extract sudden movement specific config
         self.cfg = config.get('sudden_movement', {})
@@ -40,7 +40,7 @@ class SuddenMovementDetector(BaseDetector):
         self.erratic_time_window = self.cfg.get('erratic_time_window', 5.0)  # seconds
         
         # Convert time-based parameters to frame-based
-        self.erratic_window_frames = int(self.erratic_time_window * self.fps)
+        self.erratic_window_frames = int(self.erratic_time_window * self.timer.fps)
         
         # Tracking state
         self.last_positions = {}
@@ -126,14 +126,14 @@ class SuddenMovementDetector(BaseDetector):
             self.last_positions[track_id] = {
                 'position': current_pos,
                 'timestamp': timestamp,
-                'frame_count': self.frame_count
+                'frame_count': self.timer.frame
             }
             return 0.0, 0.0, 0.0
         
         last_data = self.last_positions[track_id]
         
         # FRAME-BASED CALCULATION: Use frame difference instead of time difference
-        frame_diff = max(1, self.frame_count - last_data['frame_count'])
+        frame_diff = max(1, self.timer.frame - last_data['frame_count'])
         
         # Calculate velocity components (pixels per frame)
         dx = current_pos[0] - last_data['position'][0]
@@ -147,14 +147,14 @@ class SuddenMovementDetector(BaseDetector):
         self.last_positions[track_id] = {
             'position': current_pos,
             'timestamp': timestamp,
-            'frame_count': self.frame_count
+            'frame_count': self.timer.frame
         }
         
         self.last_velocities[track_id] = {
             'velocity': (vel_x, vel_y),
             'speed': speed,
             'timestamp': timestamp,
-            'frame_count': self.frame_count
+            'frame_count': self.timer.frame
         }
         
         return vel_x, vel_y, speed
@@ -180,7 +180,7 @@ class SuddenMovementDetector(BaseDetector):
         
         # Get previous velocity
         prev_velocity, prev_timestamp = vel_history[-1]
-        dt = max(1.0 / self.fps, timestamp - prev_timestamp)
+        dt = max(1.0 / self.timer.fps, timestamp - prev_timestamp)
         
         # Calculate acceleration
         acc_x = (current_velocity[0] - prev_velocity[0]) / dt
@@ -230,7 +230,7 @@ class SuddenMovementDetector(BaseDetector):
         direction_change = np.degrees(angle_diff)
         
         # Update direction history
-        self.direction_history[track_id].append((direction_change, time.time()))
+        self.direction_history[track_id].append((direction_change, self.timer.time()))
         
         return direction_change
     
@@ -272,7 +272,7 @@ class SuddenMovementDetector(BaseDetector):
                     'speed_ratio': speed / max(last_speed, 1e-6),
                     'acceleration_factor': self.sudden_acceleration_factor,
                     'detector_name': 'SuddenMovementDetector',
-                    'frame_count': self.frame_count
+                    'frame_count': self.timer.frame
                 }
             )
         
@@ -297,7 +297,7 @@ class SuddenMovementDetector(BaseDetector):
                     'speed_ratio': speed / max(last_speed, 1e-6),
                     'deceleration_factor': self.sudden_deceleration_factor,
                     'detector_name': 'SuddenMovementDetector',
-                    'frame_count': self.frame_count
+                    'frame_count': self.timer.frame
                 }
             )
         
@@ -340,7 +340,7 @@ class SuddenMovementDetector(BaseDetector):
                     'speed_factor': speed_factor,
                     'direction_factor': direction_factor,
                     'detector_name': 'SuddenMovementDetector',
-                    'frame_count': self.frame_count
+                    'frame_count': self.timer.frame
                 }
             )
         
@@ -394,7 +394,7 @@ class SuddenMovementDetector(BaseDetector):
                     'erratic_score': erratic_score,
                     'time_window': self.erratic_time_window,
                     'detector_name': 'SuddenMovementDetector',
-                    'frame_count': self.frame_count
+                    'frame_count': self.timer.frame
                 }
             )
         
@@ -439,7 +439,7 @@ class SuddenMovementDetector(BaseDetector):
                     'speed_increase': speed - last_speed,
                     'stationary_threshold': stationary_threshold,
                     'detector_name': 'SuddenMovementDetector',
-                    'frame_count': self.frame_count
+                    'frame_count': self.timer.frame
                 }
             )
         
@@ -528,14 +528,12 @@ class SuddenMovementDetector(BaseDetector):
             List of DetectionEvent objects
         """
         try:
-            self.update_frame_count()
-            
             # Validate input
             if not isinstance(tracked_objects, list):
                 return []
             
             detections = []
-            current_timestamp = time.time()
+            current_timestamp = self.timer.time()
             active_track_ids = set()
             
             # Process each tracked object
@@ -558,7 +556,7 @@ class SuddenMovementDetector(BaseDetector):
                 vel_x, vel_y, speed = self.calculate_velocity(track_id, current_pos, current_timestamp)
                 
                 # Skip if movement is too small to be significant
-                if speed < self.min_movement_distance / self.fps:
+                if speed < self.min_movement_distance / self.timer.fps:
                     continue
                 
                 # Calculate additional metrics
@@ -618,7 +616,7 @@ class SuddenMovementDetector(BaseDetector):
                 'erratic_time_window': self.erratic_time_window,
                 'alert_cooldown': self.alert_cooldown
             },
-            'frame_count': self.frame_count,
+            'frame_count': self.timer.frame,
             'memory_usage': {
                 'position_histories': len(self.last_positions),
                 'velocity_histories': len(self.velocity_history),

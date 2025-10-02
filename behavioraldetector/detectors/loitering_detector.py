@@ -8,20 +8,21 @@ import time
 from collections import defaultdict, deque
 from typing import List, Dict, Tuple, Optional
 from .base_detector import BaseDetector, DetectionEvent
+from .timer import Timer
 
 
 class LoiteringDetector(BaseDetector):
     """Detects when people stay in one area for too long (loitering behavior)"""
     
-    def __init__(self, config: Dict, fps: float):
+    def __init__(self, config: Dict, timer: Timer):
         """
         Initialize LoiteringDetector
         
         Args:
             config: Full configuration dictionary
-            fps: Frames per second for time calculations
+            timer: Timer object for time calculations
         """
-        super().__init__(config, fps)
+        super().__init__(config, timer)
         
         # Extract loitering-specific config
         self.cfg = config.get('loiter', {})
@@ -45,7 +46,7 @@ class LoiteringDetector(BaseDetector):
         self.zone_counter = 0
         
         # Advanced analysis - store position history internally
-        self.position_history = defaultdict(lambda: deque(maxlen=max(300, int(self.fps * self.time_seconds * 2))))
+        self.position_history = defaultdict(lambda: deque(maxlen=max(300, int(self.timer.fps * self.time_seconds * 2))))
         self.stationary_periods = defaultdict(list)
         
         # Smoothed positions for noise reduction
@@ -136,7 +137,7 @@ class LoiteringDetector(BaseDetector):
     
     def _update_position_history(self, tracked_objects: List[Dict]):
         """Update internal position history from tracked objects with better validation"""
-        current_time = time.time()
+        current_time = self.timer.time()
         current_track_ids = set()
         
         for obj in tracked_objects:
@@ -426,8 +427,6 @@ class LoiteringDetector(BaseDetector):
         Enhanced with better error handling and performance
         """
         try:
-            self.update_frame_count()
-            
             # Validate input
             if not isinstance(tracked_objects, list):
                 return []
@@ -436,7 +435,7 @@ class LoiteringDetector(BaseDetector):
             self._update_position_history(tracked_objects)
             
             detections = []
-            timestamp = time.time()
+            timestamp = self.timer.time()
             active_track_ids = set()
             
             # Extract active track IDs safely
@@ -496,7 +495,7 @@ class LoiteringDetector(BaseDetector):
                                 'position_variance': metrics['position_variance'],
                                 'movement_consistency': metrics['movement_consistency'],
                                 'detector_name': 'LoiteringDetector',
-                                'frame_count': self.frame_count
+                                'frame_count': self.timer.frame
                             }
                         )
                         
@@ -517,7 +516,7 @@ class LoiteringDetector(BaseDetector):
     
     def get_status(self) -> Dict:
         """Get current loitering detector status with enhanced information"""
-        timestamp = time.time()
+        timestamp = self.timer.time()
         
         loitering_people = []
         for tid in self.loiter_flags:
@@ -555,7 +554,7 @@ class LoiteringDetector(BaseDetector):
                 'min_confidence': self.min_confidence,
                 'position_smoothing': self.position_smoothing
             },
-            'frame_count': self.frame_count,
+            'frame_count': self.timer.frame,
             'memory_usage': {
                 'position_histories': len(self.position_history),
                 'smoothed_positions': len(self.smoothed_positions),

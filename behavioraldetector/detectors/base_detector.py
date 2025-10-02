@@ -2,11 +2,13 @@
 Base detector class for all behavioral detection algorithms.
 """
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Tuple, Optional
+from typing import List, Dict, Any, Tuple, Optional, TYPE_CHECKING
 from dataclasses import dataclass
 from enum import Enum
 import numpy as np
 import math
+
+from .timer import Timer
 
 
 class EventType(Enum):
@@ -38,21 +40,16 @@ class DetectionEvent:
 class BaseDetector(ABC):
     """Base class for all behavior detectors"""
     
-    def __init__(self, config: Dict[str, Any], fps: float):
+    def __init__(self, config: Dict[str, Any], timer: Timer):
         """
         Initialize base detector
         
         Args:
             config: Configuration dictionary for this detector
-            fps: Frames per second for time calculations
+            timer: Timer object for time calculations
         """
         self.config = config
-        self.fps = fps
-        self.frame_count = 0
-        
-    def update_frame_count(self):
-        """Increment frame counter"""
-        self.frame_count += 1
+        self.timer = timer
         
     @abstractmethod
     def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
@@ -79,14 +76,6 @@ class BaseDetector(ABC):
         cx = int((x1 + x2) / 2)
         cy = int((y1 + y2) / 2)
         return cx, cy
-    
-    def frames_to_seconds(self, frames: int) -> float:
-        """Convert frame count to seconds"""
-        return frames / self.fps
-    
-    def seconds_to_frames(self, seconds: float) -> int:
-        """Convert seconds to frame count"""
-        return int(seconds * self.fps)
     
     def reset(self):
         pass

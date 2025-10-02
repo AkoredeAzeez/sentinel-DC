@@ -7,25 +7,24 @@ Compatible with BaseDetector architecture
 import numpy as np
 from collections import defaultdict, deque
 from typing import List, Dict, Tuple
-import time
 
 from .base_detector import BaseDetector, DetectionEvent, EventType
-
+from .timer import Timer
 
 class ClusteringDetector(BaseDetector):
     """Detects when people form clusters or gather in groups"""
-    
-    def __init__(self, config: Dict, fps: float, frame_width: int = 640, frame_height: int = 480):
+
+    def __init__(self, config: Dict, timer: Timer, frame_width: int = 640, frame_height: int = 480):
         """
         Initialize ClusteringDetector
         
         Args:
             config: Configuration dictionary with clustering parameters
-            fps: Frames per second for time calculations
+            timer: Timer object for time calculations
             frame_width: Width of the video frame
             frame_height: Height of the video frame
         """
-        super().__init__(config, fps)
+        super().__init__(config, timer)
         
         # Frame dimensions for density calculations
         self.frame_width = frame_width
@@ -57,7 +56,7 @@ class ClusteringDetector(BaseDetector):
         self.cluster_history = defaultdict(list)  # {cluster_key: [timestamps]}
         
         # Convert duration to frames for consistency
-        self.duration_frames = self.seconds_to_frames(self.duration_sec)
+        self.duration_frames = self.timer.seconds_to_frames(self.duration_sec)
         
         print(f"ClusteringDetector initialized: {frame_width}x{frame_height}, adaptive_radius={self.adaptive_radius:.1f}px")
     
@@ -72,7 +71,7 @@ class ClusteringDetector(BaseDetector):
             Dictionary of {track_id: (x, y, timestamp)}
         """
         positions = {}
-        current_time = time.time()
+        current_time = self.timer.time()
         
         for obj in tracked_objects:
             track_id = obj.get('track_id')
@@ -377,7 +376,6 @@ class ClusteringDetector(BaseDetector):
         Returns:
             List of DetectionEvent objects
         """
-        self.update_frame_count()
         
         # Extract current positions
         current_positions = self._extract_positions(tracked_objects)
@@ -389,7 +387,7 @@ class ClusteringDetector(BaseDetector):
         clusters = self._find_clusters(current_positions)
         
         detections = []
-        timestamp = time.time()
+        timestamp = self.timer.time()
         
         if not clusters:
             self._cleanup_old_states([], timestamp)
@@ -493,7 +491,7 @@ class ClusteringDetector(BaseDetector):
     
     def get_status(self) -> Dict:
         """Get current clustering detector status"""
-        timestamp = time.time()
+        timestamp = self.timer.time()
         
         active_clusters = []
         for key, start_time in self.clustering_state.items():

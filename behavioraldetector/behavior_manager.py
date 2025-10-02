@@ -3,16 +3,14 @@ Refactored Behavior Manager - orchestrates multiple specialized detectors.
 Updated to use refactored LoiteringDetector that follows BaseDetector interface.
 """
 from typing import Iterable, List, Dict, Any
-from collections import deque
-import time
 from detectors import (
     BaseDetector, 
     TailgatingDetector, 
     ClusteringDetector,
-    LoiteringDetector,  # Now follows BaseDetector interface
+    LoiteringDetector,
     SuddenMovementDetector
 )
-from detectors.base_detector import DetectionEvent
+from detectors.timer import Timer
 from geofence.interactive import InteractivePolygonGeofence
 
 
@@ -25,7 +23,7 @@ class BehaviorManager:
     All detectors now follow the BaseDetector interface for consistency.
     """
     
-    def __init__(self, config: Dict[str, Any], fps: float, 
+    def __init__(self, config: Dict[str, Any], fps: int, 
                  mode: str = "assume_first_authorized", 
                  video_source=None, door_geofence_points=None,
                  frame_width: int = 640, frame_height: int = 480):
@@ -42,8 +40,7 @@ class BehaviorManager:
             frame_height: Frame height for geofence
         """
         self.config = config
-        self.fps = fps
-        self.frame_count = 0
+        self.timer = Timer(fps)
         
         # Initialize specialized detectors list
         self.detectors: List[BaseDetector] = []
@@ -67,7 +64,7 @@ class BehaviorManager:
         # Tailgating detector - pass the GeofenceManager
         self.tailgating_detector = TailgatingDetector(
             config, 
-            fps, 
+            self.timer,
             mode=mode,
             door_geofence=self.geofence_manager,  # Pass the GeofenceManager
             frame_width=frame_width, 
@@ -76,15 +73,15 @@ class BehaviorManager:
         self.detectors.append(self.tailgating_detector)
         
         # Loitering detector - now follows BaseDetector interface
-        self.loitering_detector = LoiteringDetector(config, fps)
+        self.loitering_detector = LoiteringDetector(config, self.timer)
         self.detectors.append(self.loitering_detector)
         
         # Clustering detector
-        self.clustering_detector = ClusteringDetector(config, fps, frame_width, frame_height)
+        self.clustering_detector = ClusteringDetector(config, self.timer, frame_width, frame_height)
         self.detectors.append(self.clustering_detector)
         
         # Sudden movement detector
-        self.sudden_movement_detector = SuddenMovementDetector(config, fps)
+        self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
         self.detectors.append(self.sudden_movement_detector)
         
         # Alert management
@@ -100,7 +97,7 @@ class BehaviorManager:
         Returns:
             List of event dictionaries for backward compatibility
         """
-        self.frame_count += 1
+        self.timer.tick()
         all_events = []
         
         # Run all detectors that follow DetectionEvent interface
@@ -117,7 +114,7 @@ class BehaviorManager:
                     "type": event.event_type,
                     "confidence": event.confidence,
                     "description": event.description,
-                    "ts": event.timestamp if event.timestamp else time.time()
+                    "ts": event.timestamp if event.timestamp else self.timer.time()
                 }
                 
                 # Handle track_ids vs track_id for backward compatibility
@@ -181,7 +178,7 @@ class BehaviorManager:
     def get_comprehensive_status(self) -> Dict[str, Any]:
         """Get comprehensive status from all detectors"""
         status = {
-            'frame_count': self.frame_count,
+            'frame_count': self.timer.frame,
             'geofence': self.get_geofence_status(),
             'loitering': self.get_loitering_status(),
             'sudden_movement': self.get_sudden_movement_status()
@@ -200,7 +197,7 @@ class BehaviorManager:
             detector.reset()
         
         # Clear tracking data
-        self.frame_count = 0
+        self.timer.reset()
     
     def reset_active_alerts(self):
         self.active_alerts.clear()
