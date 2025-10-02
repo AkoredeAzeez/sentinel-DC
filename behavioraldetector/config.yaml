@@ -1,9 +1,9 @@
 #input: "./samples/tailgating.mp4"
-input: "./samples/car park.mp4"
+input: "./samples/robbery-close.mp4"
 #input: "./samples/"
 yolo_weights: "yolo11n.pt"
 tracker:
-  type: "deepsort"
+  type: ".traker_configs/botsort_modified.yaml" 
   botsort:
     track_thresh: 0.5
     match_thresh: 0.8
