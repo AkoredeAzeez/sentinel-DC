@@ -478,7 +478,7 @@ class ClusteringDetector(BaseDetector):
                             'metrics': metrics,
                             'patterns': patterns,
                             'cluster_key': cluster_key,
-                            'frame_count': self.frame_count
+                            'frame_count': self.timer.frame
                         }
                     )
                     
@@ -509,7 +509,7 @@ class ClusteringDetector(BaseDetector):
             'cluster_details': active_clusters,
             'total_history_entries': sum(len(h) for h in self.cluster_history.values()),
             'tracked_objects': len(self.position_history),
-            'frame_count': self.frame_count,
+            'frame_count': self.timer.frame,
             'parameters': {
                 'group_size': self.group_size,
                 'radius_px': self.radius_px,
@@ -523,4 +523,3 @@ class ClusteringDetector(BaseDetector):
         self.clustering_state.clear()
         self.cluster_history.clear()
         self.position_history.clear()
-        self.frame_count = 0
