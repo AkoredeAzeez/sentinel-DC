@@ -7,7 +7,6 @@ import numpy as np
 import time
 from collections import defaultdict, deque
 from typing import List, Dict, Optional, Tuple
-from utils import now_ts
 
 from .base_detector import BaseDetector, DetectionEvent, EventType
 from geofence.geofence_manager import GeofenceManager
