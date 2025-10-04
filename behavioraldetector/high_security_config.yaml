@@ -1,0 +1,36 @@
+# Configuration for high-security environments with aggressive detection
+# This configuration provides maximum sensitivity for critical security areas
+
+tailgating:
+  distance_threshold: 80.0 # Very close proximity threshold (pixels)
+  time_threshold: 1.0 # Quick detection time (seconds)
+  following_distance: 100.0 # Tight following distance (pixels)
+  group_formation_time: 2.0 # Fast group formation detection (seconds)
+  suspicious_gap: 0.8 # Very short suspicious gap (seconds)
+  authorized_timeout: 4.0 # Short authorized timeout (seconds)
+  door_open_timeout: 6.0 # Short door open timeout (seconds)
+  door_alert_interval: 5.0 # Frequent door alerts (seconds)
+  time_window_sec: 3.0 # Short analysis window (seconds)
+
+clustering:
+  group_size: 2 # Small group size for sensitive detection
+  radius_px: 60 # Tight clustering radius (pixels)
+  duration_sec: 1.5 # Short duration threshold (seconds)
+  time_threshold: 60.0 # Frequent clustering alerts (seconds)
+
+loiter:
+  time_seconds: 5 # Very short loitering threshold (seconds)
+  spatial_spread_px: 30 # Very tight containment area (pixels)
+  movement_threshold_px: 20 # Sensitive movement detection (pixels)
+  alert_interval_sec: 15 # Frequent loitering alerts (seconds)
+
+sudden_movement:
+  vel_threshold_px_per_sec: 100 # Low speed threshold for high sensitivity (px/s)
+  acceleration_threshold: 150 # Low acceleration threshold (px/s²)
+  direction_change_threshold: 80 # Very sensitive direction changes (degrees)
+  min_movement_distance: 12 # Very low movement threshold (pixels)
+  min_speed_for_direction: 20 # Low speed for direction calculation
+  sudden_acceleration_factor: 2.0 # Highly sensitive acceleration detection
+  sudden_deceleration_factor: 0.5 # Highly sensitive deceleration detection
+  erratic_direction_changes: 2 # Few changes needed for erratic behavior
+  erratic_time_window: 3.0 # Short time window for erratic detection (seconds)

@@ -1,0 +1,35 @@
+# Configuration optimized for geofence-based pure_proximity mode with enhanced loitering
+# This configuration is more sensitive for close proximity scenarios
+
+tailgating:
+  distance_threshold: 100.0 # Closer distance threshold for proximity detection (pixels)
+  time_threshold: 1.5 # Faster detection time (seconds)
+  following_distance: 120.0 # Reduced following distance (pixels)
+  group_formation_time: 3.0 # Faster group formation detection (seconds)
+  suspicious_gap: 1.0 # Shorter suspicious gap (seconds)
+  door_open_timeout: 8.0 # Shorter door open timeout (seconds)
+  door_alert_interval: 10.0 # Alert interval for door events (seconds)
+  time_window_sec: 4.0 # Shorter analysis window (seconds)
+
+clustering:
+  group_size: 2 # Smaller group size for proximity clustering
+  radius_px: 80 # Tighter clustering radius (pixels)
+  duration_sec: 2.0 # Minimum duration for clustering (seconds)
+  time_threshold: 120.0 # Time threshold for clustering alerts (seconds)
+
+loiter:
+  time_seconds: 8 # Shorter loitering threshold for close proximity
+  spatial_spread_px: 40 # Tighter containment area (pixels)
+  movement_threshold_px: 25 # More sensitive movement detection (pixels)
+  alert_interval_sec: 25 # Shorter alert interval (seconds)
+
+sudden_movement:
+  vel_threshold_px_per_sec: 120 # Lower speed threshold for close quarters (px/s)
+  acceleration_threshold: 180 # Lower acceleration threshold (px/s²)
+  direction_change_threshold: 100 # More sensitive direction change detection (degrees)
+  min_movement_distance: 15 # Lower minimum movement distance (pixels)
+  min_speed_for_direction: 25 # Lower minimum speed for direction calculation
+  sudden_acceleration_factor: 2.5 # More sensitive acceleration detection
+  sudden_deceleration_factor: 0.4 # More sensitive deceleration detection
+  erratic_direction_changes: 3 # Direction changes for erratic behavior
+  erratic_time_window: 4.0 # Shorter time window for erratic detection (seconds)

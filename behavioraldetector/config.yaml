@@ -3,7 +3,7 @@ input: "./samples/robbery-close.mp4"
 #input: "./samples/"
 yolo_weights: "yolo11n.pt"
 tracker:
-  type: ".traker_configs/botsort_modified.yaml" 
+  type: ".traker_configs/botsort_modified.yaml"
   botsort:
     track_thresh: 0.5
     match_thresh: 0.8
@@ -11,27 +11,6 @@ tracker:
   deepsort:
     max_age: 800
     n_init: 3
-
-loiter:
-  time_seconds: 20
-  spatial_spread_px: 40
-
-sudden_movement:
-  vel_threshold_px_per_sec: 500
-
-"tailgating": {
-    "door_threshold_y": 3000000000, # Pixel line for door crossing
-    "entry_zone_width": 200, # Width of entry zone
-    "max_card_person_delay": 3.0, # Max seconds between card and person
-    "distance_threshold": 100.0, # Distance for tailgating detection
-    "time_threshold": 1.5, # Time threshold for following
-    "door_open_timeout": 10.0, # Max door open time
-    "time_window_sec": 5.0, # Your existing setting
-  }
-clustering:
-  radius_px: 120
-  group_size: 5
-  duration_sec: 8
 
 frame_rate_override: 0
 

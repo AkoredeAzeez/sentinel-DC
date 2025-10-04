@@ -1,0 +1,36 @@
+# Configuration optimized for geofence-based assume_first_authorized mode with enhanced loitering
+# This configuration provides balanced detection with moderate sensitivity
+
+tailgating:
+  distance_threshold: 120.0 # Distance threshold for tailgating detection (pixels)
+  time_threshold: 2.0 # Time threshold for sustained tailgating (seconds)
+  following_distance: 150.0 # Maximum following distance (pixels)
+  group_formation_time: 4.0 # Time for group formation detection (seconds)
+  suspicious_gap: 1.5 # Suspicious gap threshold (seconds)
+  authorized_timeout: 6.0 # Timeout for authorized person (seconds)
+  door_open_timeout: 10.0 # Door open timeout (seconds)
+  door_alert_interval: 10.0 # Alert interval for door events (seconds)
+  time_window_sec: 5.0 # Time window for analysis (seconds)
+
+clustering:
+  group_size: 5 # Minimum group size for clustering detection
+  radius_px: 100 # Clustering radius (pixels)
+  duration_sec: 2.0 # Minimum duration for clustering (seconds)
+  time_threshold: 120.0 # Time threshold for clustering alerts (seconds)
+
+loiter:
+  time_seconds: 10 # Basic loitering time threshold (seconds)
+  spatial_spread_px: 50 # Maximum spatial spread for loitering (pixels)
+  movement_threshold_px: 30 # Movement threshold to reset loitering (pixels)
+  alert_interval_sec: 30 # Interval between loitering alerts (seconds)
+
+sudden_movement:
+  vel_threshold_px_per_sec: 150 # Speed threshold for "fast" movement (px/s)
+  acceleration_threshold: 200 # Acceleration threshold (px/s²)
+  direction_change_threshold: 120 # Degrees for sharp turns
+  min_movement_distance: 20 # Minimum pixels to consider movement
+  min_speed_for_direction: 30 # Minimum speed to calculate direction
+  sudden_acceleration_factor: 3.0 # 3x speed increase = sudden acceleration
+  sudden_deceleration_factor: 0.3 # 70% speed drop = sudden stop
+  erratic_direction_changes: 3 # Direction changes in time window for erratic behavior
+  erratic_time_window: 5.0 # Time window for erratic detection (seconds)

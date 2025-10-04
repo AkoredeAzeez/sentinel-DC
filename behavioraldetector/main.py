@@ -1,18 +1,12 @@
 import cv2, yaml
 from ultralytics import YOLO
-from behavior_manager import BehaviorManager, get_geofence_assume_first_config, get_geofence_pure_proximity_config, get_high_security_config
+from behavior_manager import BehaviorManager, load_behavior_cfg
 from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
 
 def load_config(path="config.yaml"):
     with open(path, "r") as f:
         return yaml.safe_load(f)
-
-def xyxy_from_box(box):
-    return [int(x) for x in box]
-
-def is_person(cls_id):
-    return int(cls_id) == 0
 
 def ask_for_doors():
     """Ask user if there are doors in the frame that need geofence detection"""
@@ -32,14 +26,23 @@ def ask_for_security_level():
     print("2. Proximity-based (pure_proximity)")  
     print("3. High security (aggressive detection)")
     
+    # Map choices to config names and display names
+    config_map = {
+        '1': ('standard', 'geofence_assume_first'),
+        '2': ('proximity', 'geofence_pure_proximity'),
+        '3': ('high_security', 'high_security')
+    }
+    
     while True:
         choice = input("Enter choice (1-3): ").strip()
-        if choice == '1':
-            return 'standard', get_geofence_assume_first_config()
-        elif choice == '2':
-            return 'proximity', get_geofence_pure_proximity_config()
-        elif choice == '3':
-            return 'high_security', get_high_security_config()
+        if choice in config_map:
+            mode, config_name = config_map[choice]
+            try:
+                return mode, load_behavior_cfg(config_name)
+            except Exception as e:
+                print(f"Error loading {mode} config: {e}")
+                print(f"Please ensure {config_name}_config.yaml exists in the current directory.")
+                return None, None
         else:
             print("Please enter 1, 2, or 3.")
 
@@ -144,6 +147,11 @@ def main():
     # Ask user about doors and security level
     has_doors = ask_for_doors()
     security_mode, behavior_cfg = ask_for_security_level()
+    
+    # Check if configuration loading failed
+    if security_mode is None or behavior_cfg is None:
+        print("Failed to load behavior configuration. Exiting.")
+        return
     
     # Initialize video capture
     cap = cv2.VideoCapture(cfg['input'])

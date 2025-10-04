@@ -210,153 +210,62 @@ class BehaviorManager:
                               if any(tid in current_ids for tid in alert[1])]
 
 
-# Enhanced configuration functions with improved loitering settings
-def get_geofence_assume_first_config():
-    """Configuration optimized for geofence-based assume_first_authorized mode with enhanced loitering"""
-    return {
-        'tailgating': {
-            'distance_threshold': 120.0,
-            'time_threshold': 2.0,
-            'following_distance': 150.0,
-            'group_formation_time': 4.0,
-            'suspicious_gap': 1.5,
-            'authorized_timeout': 6.0,
-            'door_open_timeout': 10.0,
-            'door_alert_interval': 10.0,
-            'time_window_sec': 5.0
-        },
-        'clustering': {
-            'group_size': 5,
-            'radius_px': 100,
-            'duration_sec': 2.0,
-            'time_threshold': 120.0
-        },
-        'loiter': {
-            # Basic loitering parameters
-            'time_seconds': 10,
-            'spatial_spread_px': 50,
-            'movement_threshold_px': 30,
-            'alert_interval_sec': 30,
-        },
-        'sudden_movement': {
-            # Improved sudden movement settings
-            'vel_threshold_px_per_sec': 150,        # Speed threshold for "fast" movement
-            'acceleration_threshold': 200,           # Acceleration threshold (px/s²)
-            'direction_change_threshold': 120,       # Degrees for sharp turns
-            'min_movement_distance': 20,            # Minimum pixels to consider movement
-            'min_speed_for_direction': 30,          # Minimum speed to calculate direction
-            'sudden_acceleration_factor': 3.0,       # 3x speed increase = sudden
-            'sudden_deceleration_factor': 0.3,      # 70% speed drop = sudden stop
-            'erratic_direction_changes': 3,         # Changes in time window for erratic
-            'erratic_time_window': 5.0              # Time window for erratic detection
-        }
-    }
-
-
-def get_geofence_pure_proximity_config():
-    """Configuration optimized for geofence-based pure_proximity mode with enhanced loitering"""
-    return {
-        'tailgating': {
-            'distance_threshold': 100.0,
-            'time_threshold': 1.5,
-            'following_distance': 120.0,
-            'group_formation_time': 3.0,
-            'suspicious_gap': 1.0,
-            'door_open_timeout': 8.0,
-            'door_alert_interval': 10.0,
-            'time_window_sec': 4.0
-        },
-        'clustering': {
-            'group_size': 2,
-            'radius_px': 80,
-            'duration_sec': 2.0,
-            'time_threshold': 120.0
-        },
-        'loiter': {
-            # More sensitive for close proximity scenarios
-            'time_seconds': 8,                      # Shorter threshold
-            'spatial_spread_px': 40,                # Tighter containment
-            'movement_threshold_px': 25,
-            'alert_interval_sec': 25,
-        },
-        'sudden_movement': {
-            # More sensitive settings for close proximity scenarios
-            'vel_threshold_px_per_sec': 120,        # Lower threshold
-            'acceleration_threshold': 180,
-            'direction_change_threshold': 100,       # More sensitive for close quarters
-            'min_movement_distance': 15,
-            'min_speed_for_direction': 25,
-            'sudden_acceleration_factor': 2.5,       # More sensitive
-            'sudden_deceleration_factor': 0.4,
-            'erratic_direction_changes': 3,
-            'erratic_time_window': 4.0              # Shorter window
-        }
-    }
-
-
-def get_high_security_config():
-    """Configuration for high-security environments with aggressive detection"""
-    return {
-        'tailgating': {
-            'distance_threshold': 80.0,             # Very close proximity
-            'time_threshold': 1.0,                  # Quick detection
-            'following_distance': 100.0,
-            'group_formation_time': 2.0,
-            'suspicious_gap': 0.8,
-            'authorized_timeout': 4.0,
-            'door_open_timeout': 6.0,
-            'door_alert_interval': 5.0,
-            'time_window_sec': 3.0
-        },
-        'clustering': {
-            'group_size': 2,
-            'radius_px': 60,
-            'duration_sec': 1.5,
-            'time_threshold': 60.0
-        },
-        'loiter': {
-            # Aggressive loitering detection
-            'time_seconds': 5,                      # Very short threshold
-            'spatial_spread_px': 30,                # Very tight containment
-            'movement_threshold_px': 20,
-            'alert_interval_sec': 15,
-        },
-        'sudden_movement': {
-            # Very sensitive sudden movement detection
-            'vel_threshold_px_per_sec': 100,
-            'acceleration_threshold': 150,
-            'direction_change_threshold': 80,
-            'min_movement_distance': 12,
-            'min_speed_for_direction': 20,
-            'sudden_acceleration_factor': 2.0,
-            'sudden_deceleration_factor': 0.5,
-            'erratic_direction_changes': 2,
-            'erratic_time_window': 3.0
-        }
-    }
-
-
-# Example usage
-if __name__ == "__main__":
-    # Create behavior manager with refactored loitering detection
-    cfg = get_geofence_assume_first_config()
-    behavior_manager = BehaviorManager(
-        cfg, 
-        fps=30, 
-        mode="assume_first_authorized",
-        frame_width=640, 
-        frame_height=480
-    )
+# Configuration loader function
+def load_behavior_cfg(config_name: str) -> Dict[str, Any]:
+    """
+    Load behavior detection configuration from YAML file.
     
-    print("Refactored BehaviorManager initialized:")
-    print(f"- {len(behavior_manager.detectors)} detectors loaded (all following BaseDetector interface)")
-    print("- LoiteringDetector now integrated into standard detector pipeline")
-    print("- Simplified architecture with consistent event handling")
-    print("- All detectors produce DetectionEvent objects")
+    Args:
+        config_name: Name of the configuration to load. Can be:
+            - 'geofence_assume_first' - Balanced detection for assume_first_authorized mode
+            - 'geofence_pure_proximity' - Sensitive detection for close proximity scenarios  
+            - 'high_security' - Aggressive detection for high-security environments
+            - Custom filename (with or without .yaml extension)
     
-    # Show loitering configuration
-    loiter_config = cfg['loiter']
-    print(f"\nLoitering Settings:")
-    print(f"- Time threshold: {loiter_config['time_seconds']}s")
-    print(f"- Spatial spread: {loiter_config['spatial_spread_px']}px")
-    print(f"- Alert interval: {loiter_config['alert_interval_sec']}s")
+    Returns:
+        Dictionary containing configuration parameters for all detectors
+        
+    Raises:
+        FileNotFoundError: If configuration file doesn't exist
+        yaml.YAMLError: If YAML file is malformed
+    """
+    import yaml
+    import os
+    
+    # Determine the config file path
+    config_file = config_name if config_name.endswith('.yaml') else f"{config_name}_config.yaml"
+    
+    # Look for config file in current directory first, then same directory as this script
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    possible_paths = [
+        config_file,  # Current working directory
+        os.path.join(script_dir, config_file),  # Same directory as behavior_manager.py
+    ]
+    
+    config_path = None
+    for path in possible_paths:
+        if os.path.exists(path):
+            config_path = path
+            break
+    
+    if not config_path:
+        raise FileNotFoundError(f"Configuration file not found: {config_file}. "
+                              f"Searched in: {', '.join(possible_paths)}")
+    
+    try:
+        with open(config_path, 'r') as file:
+            config = yaml.safe_load(file)
+            
+        # Validate that required sections exist
+        required_sections = ['tailgating', 'clustering', 'loiter', 'sudden_movement']
+        missing_sections = [section for section in required_sections if section not in config]
+        
+        if missing_sections:
+            raise ValueError(f"Configuration file missing required sections: {missing_sections}")
+            
+        return config
+        
+    except yaml.YAMLError as e:
+        raise yaml.YAMLError(f"Error parsing YAML configuration file {config_path}: {e}")
+    except Exception as e:
+        raise RuntimeError(f"Error loading configuration from {config_path}: {e}")
