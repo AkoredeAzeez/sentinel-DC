@@ -23,6 +23,11 @@ loiter:
   movement_threshold_px: 25 # More sensitive movement detection (pixels)
   alert_interval_sec: 25 # Shorter alert interval (seconds)
 
+new_loiter:
+  spatial_threshold_px: 100 # Max spatial threshold for loitering area (pixels)
+  temporal_threshold_sec: 5 # Min time threshold for loitering (seconds)
+  grace_period_sec: 1 # Grace period for brief exits (seconds)
+
 sudden_movement:
   vel_threshold_px_per_sec: 120 # Lower speed threshold for close quarters (px/s)
   acceleration_threshold: 180 # Lower acceleration threshold (px/s²)

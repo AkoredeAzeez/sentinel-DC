@@ -24,6 +24,11 @@ loiter:
   movement_threshold_px: 30 # Movement threshold to reset loitering (pixels)
   alert_interval_sec: 30 # Interval between loitering alerts (seconds)
 
+new_loiter:
+  spatial_threshold_px: 100 # Max spatial threshold for loitering area (pixels)
+  temporal_threshold_sec: 5 # Min time threshold for loitering (seconds)
+  grace_period_sec: 1 # Grace period for brief exits (seconds)
+
 sudden_movement:
   vel_threshold_px_per_sec: 150 # Speed threshold for "fast" movement (px/s)
   acceleration_threshold: 200 # Acceleration threshold (px/s²)
