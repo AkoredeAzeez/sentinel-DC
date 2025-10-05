@@ -1,6 +1,7 @@
 #input: "./samples/tailgating.mp4"
-input: "./samples/robbery-close.mp4"
-#input: "./samples/"
+#input: "./samples/robbery-close.mp4"
+#input: "./samples/test.mp4"
+input: "./samples/car park.mp4"
 yolo_weights: "yolo11n.pt"
 tracker:
   type: ".traker_configs/botsort_modified.yaml"
