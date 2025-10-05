@@ -7,7 +7,7 @@ from detectors import (
     BaseDetector, 
     TailgatingDetector, 
     ClusteringDetector,
-    LoiteringDetector,
+    ###LoiteringDetector,
     NewLoiteringDetector,
     SuddenMovementDetector
 )
