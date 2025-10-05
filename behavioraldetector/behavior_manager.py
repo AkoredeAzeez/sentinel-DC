@@ -7,7 +7,7 @@ from detectors import (
     BaseDetector, 
     TailgatingDetector, 
     ClusteringDetector,
-    LoiteringDetector,
+    ###LoiteringDetector,
     NewLoiteringDetector,
     SuddenMovementDetector
 )
@@ -74,8 +74,8 @@ class BehaviorManager:
         self.detectors.append(self.tailgating_detector)
         
         # Loitering detector - now follows BaseDetector interface
-        self.loitering_detector = LoiteringDetector(config, self.timer)
-        self.detectors.append(self.loitering_detector)
+        #self.loitering_detector = LoiteringDetector(config, self.timer)
+        #self.detectors.append(self.loitering_detector)
 
         self.new_loitering_detector = NewLoiteringDetector(config, self.timer)
         self.detectors.append(self.new_loitering_detector)
