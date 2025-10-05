@@ -2,10 +2,10 @@
 Base detector class for all behavioral detection algorithms.
 """
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Tuple, Optional, TYPE_CHECKING
+from typing import List, Dict, Any, Tuple, Optional, Callable
 from dataclasses import dataclass
 from enum import Enum
-import numpy as np
+from cv2.typing import MatLike
 import math
 
 from .timer import Timer
@@ -39,6 +39,7 @@ class DetectionEvent:
 
 class BaseDetector(ABC):
     """Base class for all behavior detectors"""
+    overlay: Optional[Callable[[MatLike], MatLike]]
     
     def __init__(self, config: Dict[str, Any], timer: Timer):
         """
@@ -50,6 +51,7 @@ class BaseDetector(ABC):
         """
         self.config = config
         self.timer = timer
+        self.overlay = None
         
     @abstractmethod
     def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:

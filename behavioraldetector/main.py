@@ -351,6 +351,11 @@ def main():
                                    (10, alert_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
                     break
             
+            if cfg.get('debug_overlay'):
+                for detector in bm.detectors:
+                    if detector.overlay is not None:
+                        detector.overlay(frame)
+            
             # Write frame to output video
             out.write(frame)
             

@@ -17,3 +17,4 @@ frame_rate_override: 0
 # Set to a value less than 1.0 for high resolution videos
 # Does not affect model processing or output video
 display_scale: 1.0
+debug_overlay: True
