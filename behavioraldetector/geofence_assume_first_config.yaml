@@ -25,8 +25,9 @@ loiter:
   alert_interval_sec: 30 # Interval between loitering alerts (seconds)
 
 new_loiter:
-  spatial_threshold_px: 100 # Max spatial threshold for loitering area (pixels)
-  temporal_threshold_sec: 6 # Min time threshold for loitering (seconds)
+  min_spatial_threshold_px: 25 # Min spatial threshold for loitering area (pixels)
+  max_spatial_threshold_px: 75 # Max spatial threshold for loitering area (pixels)
+  temporal_threshold_sec: 10 # Min time threshold for loitering (seconds)
   grace_period_sec: 1 # Grace period for brief exits (seconds)
 
 sudden_movement:
