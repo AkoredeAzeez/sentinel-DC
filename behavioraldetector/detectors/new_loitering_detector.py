@@ -35,21 +35,27 @@ class NewLoiteringDetector(BaseDetector):
             overlay_data.append((avg_x, avg_y, max_dist, track_id))
             is_loitering = max_dist <= self.spatial_threshold_px
             confidence = max(0, 1 - max_dist / self.spatial_threshold_px)
-
-            events.append(DetectionEvent(
-                event_type=EventType.LOITERING.value,
-                confidence=confidence,
-                track_ids=[track_id],
-                description=f"Person#{track_id} has been loitering within {max_dist:.1f}px for ~{self.timer.frames_to_seconds(len(positions)):.2f}s.",
-                detected=is_loitering,
-                timestamp=self.timer.time(),
-                metadata={
-                    'max_dist_px': max_dist,
-                    'spatial_threshold_px': self.spatial_threshold_px,
-                    'temporal_threshold_sec': self.temporal_threshold_sec,
-                    'position_count': len(positions),
-                }
-            ))
+            
+            if is_loitering:
+                if len(positions) > self.min_positions:
+                    time_description = f"a while"
+                else:
+                    time_description = f"~{self.timer.frames_to_seconds(len(positions)):.2f}s"
+                
+                events.append(DetectionEvent(
+                    event_type=EventType.LOITERING.value,
+                    confidence=confidence,
+                    track_ids=[track_id],
+                    description=f"Person#{track_id} has been within {max_dist:.1f}px for {time_description}.",
+                    detected=is_loitering,
+                    timestamp=self.timer.time(),
+                    metadata={
+                        'max_dist_px': max_dist,
+                        'spatial_threshold_px': self.spatial_threshold_px,
+                        'temporal_threshold_sec': self.temporal_threshold_sec,
+                        'position_count': len(positions),
+                    }
+                ))
         
         def debug_overlay(frame: MatLike) -> MatLike:
             overlay = frame.copy()
