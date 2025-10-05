@@ -353,8 +353,8 @@ def main():
             
             if cfg.get('debug_overlay'):
                 for detector in bm.detectors:
-                    if detector.overlay is not None:
-                        detector.overlay(frame)
+                    if detector.debug_overlay is not None:
+                        detector.debug_overlay(frame)
             
             # Write frame to output video
             out.write(frame)

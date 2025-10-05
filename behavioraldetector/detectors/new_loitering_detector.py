@@ -25,25 +25,16 @@ class NewLoiteringDetector(BaseDetector):
         self._update_position_history(tracked_objects)
         
         events = []
+        self.debug_overlay = None
+        overlay_data = []
         for track_id, positions in self.position_history.items():
             if len(positions) < self.min_positions:
                 continue
 
             max_dist, avg_x, avg_y = self._calculate_max_distance(positions)
+            overlay_data.append((avg_x, avg_y, max_dist, track_id))
             is_loitering = max_dist <= self.spatial_threshold_px
             confidence = max(0, 1 - max_dist / self.spatial_threshold_px)
-            
-            self.overlay = None
-            def overlay(frame: MatLike) -> MatLike:
-                if not is_loitering:
-                    return frame
-                overlay = frame.copy()
-                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.spatial_threshold_px), (0, 0, 255), 2)
-                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(max_dist), (255, 0, 0), 2)
-                alpha = 0.3
-                cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0, frame)
-                return frame
-            self.overlay = overlay
 
             events.append(DetectionEvent(
                 event_type=EventType.LOITERING.value,
@@ -59,6 +50,16 @@ class NewLoiteringDetector(BaseDetector):
                     'position_count': len(positions),
                 }
             ))
+        
+        def debug_overlay(frame: MatLike) -> MatLike:
+            overlay = frame.copy()
+            for avg_x, avg_y, max_dist, track_id in overlay_data:
+                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.spatial_threshold_px), (0, 0, 255), 2)
+                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(max_dist), (255, 0, 0), 2)
+            alpha = 0.3
+            cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0, frame)
+            return frame
+        self.debug_overlay = debug_overlay
             
         return events
     

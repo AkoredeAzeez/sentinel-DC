@@ -39,7 +39,7 @@ class DetectionEvent:
 
 class BaseDetector(ABC):
     """Base class for all behavior detectors"""
-    overlay: Optional[Callable[[MatLike], MatLike]]
+    debug_overlay: Optional[Callable[[MatLike], MatLike]]
     
     def __init__(self, config: Dict[str, Any], timer: Timer):
         """
@@ -51,7 +51,7 @@ class BaseDetector(ABC):
         """
         self.config = config
         self.timer = timer
-        self.overlay = None
+        self.debug_overlay = None
         
     @abstractmethod
     def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
