@@ -202,6 +202,16 @@ def main():
     processing_errors = 0
     max_errors = 10  # Stop if too many errors occur
     
+    # Track ID stability monitoring
+    track_id_stats = {
+        'all_ids_seen': set(),
+        'active_ids': set(),
+        'id_created_frame': {},  # track_id -> frame_number
+        'id_last_seen': {},      # track_id -> frame_number
+        'total_ids_created': 0,
+        'id_switches': 0         # Count of potential ID switches
+    }
+    
     try:
         while True:
             ret, frame = cap.read()
@@ -224,10 +234,11 @@ def main():
                 results = model.track(
                     frame,
                     imgsz=640,  # YOLO internal processing size
-                    conf=0.35,
+                    conf=0.25,  # Lower threshold to detect partially occluded people
+                    iou=0.5,    # NMS IoU threshold for overlapping detections
                     verbose=False, 
                     persist=True,
-                    tracker="tracker_configs/botsort_modified.yaml",
+                    tracker="tracker_configs/botsort_stable_ids.yaml",
                     classes=[0]
                 )[0]
             except Exception as e:
@@ -241,6 +252,7 @@ def main():
             # Process detections
             tracked = []
             detections = []
+            current_frame_ids = set()
             
             if results.boxes is not None:
                 for box in results.boxes:  
@@ -252,12 +264,34 @@ def main():
                     
                     # Only process objects with valid track IDs
                     if box.id is not None:
+                        track_id = int(box.id.item())
+                        current_frame_ids.add(track_id)
+                        
+                        # Track ID stability monitoring
+                        if track_id not in track_id_stats['all_ids_seen']:
+                            track_id_stats['all_ids_seen'].add(track_id)
+                            track_id_stats['total_ids_created'] += 1
+                            track_id_stats['id_created_frame'][track_id] = frame_idx
+                            print(f"[Frame {frame_idx}] NEW TRACK ID: {track_id} (Total: {track_id_stats['total_ids_created']})")
+                        
+                        track_id_stats['id_last_seen'][track_id] = frame_idx
+                        
                         tracked.append({
-                            'track_id': int(box.id.item()),
+                            'track_id': track_id,
                             'tlbr': [y1, x1, y2, x2],  # Convert to tlbr format for behavior manager
                             'conf': conf,
                             'cls': cls
                         })
+            
+            # Update active IDs and detect potential ID switches
+            disappeared_ids = track_id_stats['active_ids'] - current_frame_ids
+            if len(disappeared_ids) > 0 and len(current_frame_ids) > 0:
+                # Check if new IDs appeared at same time old ones disappeared (potential switch)
+                new_ids = current_frame_ids - track_id_stats['active_ids']
+                if len(new_ids) > 0:
+                    track_id_stats['id_switches'] += min(len(new_ids), len(disappeared_ids))
+            
+            track_id_stats['active_ids'] = current_frame_ids
             
             # Run behavior analysis (now all detectors are unified)
             try:
@@ -270,16 +304,30 @@ def main():
                     print("Too many analysis errors, stopping")
                     break
             
-            # Visualize tracked objects
+            # Visualize tracked objects with enhanced ID display
             for obj in tracked:
                 tid = obj['track_id']
                 y1, x1, y2, x2 = obj['tlbr']  # tlbr format
                 x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
                 
+                # Calculate how long this ID has been tracked
+                frames_tracked = frame_idx - track_id_stats['id_created_frame'].get(tid, frame_idx)
+                
+                # Color based on tracking stability
+                if frames_tracked < 10:
+                    color = (0, 255, 255)  # Yellow for new tracks
+                elif frames_tracked < 30:
+                    color = (0, 200, 255)  # Orange for recent tracks
+                else:
+                    color = (0, 255, 0)    # Green for stable tracks
+                
                 # Draw bounding box
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                cv2.putText(frame, f"ID:{tid}", (x1, y1-6), 
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                
+                # ID label with frame count
+                label = f"ID:{tid} ({frames_tracked}f)"
+                cv2.putText(frame, label, (x1, y1-6), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
             
             # Draw geofence visualization (maintaining coordinate consistency)
             if has_doors and geofence_points:
@@ -329,8 +377,9 @@ def main():
                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
             status_y += 25
             
-            # Frame info
-            cv2.putText(frame, f"Frame: {frame_idx}, Objects: {len(tracked)}, Detectors: {len(bm.detectors)}", 
+            # Frame info with tracker statistics
+            tracker_info = f"Frame: {frame_idx} | Active: {len(tracked)} | Total IDs: {track_id_stats['total_ids_created']} | Switches: {track_id_stats['id_switches']}"
+            cv2.putText(frame, tracker_info, 
                        (10, status_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
             status_y += 25
             
@@ -374,9 +423,13 @@ def main():
                 print("Quit command received")
                 break
             
-            # Progress indicator
+            # Progress indicator with tracker stats
             if frame_idx % 100 == 0:
-                print(f"Processed {frame_idx} frames...")
+                avg_ids_per_person = track_id_stats['total_ids_created'] / max(1, len(track_id_stats['active_ids']))
+                print(f"Processed {frame_idx} frames... "
+                      f"Active IDs: {len(track_id_stats['active_ids'])}, "
+                      f"Total created: {track_id_stats['total_ids_created']}, "
+                      f"Avg IDs/person: {avg_ids_per_person:.1f}")
     
     except KeyboardInterrupt:
         print("\nInterrupted by user")
@@ -400,6 +453,38 @@ def main():
         print(f"Security mode: {security_mode}")
         print(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
         print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
+        
+        # Tracker ID Stability Report
+        print(f"\n{'='*50}")
+        print("TRACKER ID STABILITY REPORT")
+        print(f"{'='*50}")
+        print(f"Total unique IDs created: {track_id_stats['total_ids_created']}")
+        print(f"Active IDs at end: {len(track_id_stats['active_ids'])}")
+        print(f"Potential ID switches detected: {track_id_stats['id_switches']}")
+        
+        if track_id_stats['total_ids_created'] > 0:
+            # Calculate metrics
+            avg_lifespan = sum(
+                track_id_stats['id_last_seen'].get(tid, 0) - track_id_stats['id_created_frame'].get(tid, 0)
+                for tid in track_id_stats['all_ids_seen']
+            ) / track_id_stats['total_ids_created']
+            
+            print(f"Average ID lifespan: {avg_lifespan:.1f} frames ({avg_lifespan/fps:.1f} seconds)")
+            
+            # Stability score (lower is better)
+            # Ideal: total_ids ≈ max concurrent people
+            # Poor: total_ids >> max concurrent people
+            max_concurrent = max(len(track_id_stats['active_ids']), 1)
+            stability_ratio = track_id_stats['total_ids_created'] / max_concurrent
+            print(f"ID stability ratio: {stability_ratio:.2f} (target: ≤1.5, yours: {'GOOD ✓' if stability_ratio <= 1.5 else 'NEEDS TUNING' if stability_ratio <= 3.0 else 'POOR ✗'})")
+            
+            if stability_ratio > 2.0:
+                print("\n⚠️  RECOMMENDATION: Tracker is creating too many IDs!")
+                print("   → Try increasing 'new_track_thresh' to 0.7")
+                print("   → Try increasing 'match_thresh' to 0.75-0.8")
+                print("   → See TRACKER_STABILITY_GUIDE.md for details")
+        
+        print(f"{'='*50}")
         
         # Get final status from behavior manager
         try:

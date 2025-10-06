@@ -26,9 +26,9 @@ loiter:
 
 new_loiter:
   min_spatial_threshold_px: 25 # Min spatial threshold for loitering area (pixels)
-  max_spatial_threshold_px: 75 # Max spatial threshold for loitering area (pixels)
-  temporal_threshold_sec: 10 # Min time threshold for loitering (seconds)
-  grace_period_sec: 1 # Grace period for brief exits (seconds)
+  max_spatial_threshold_px: 100 # Max spatial threshold for loitering area (pixels)
+  temporal_threshold_sec: 15 # Min time threshold for loitering (seconds)
+  grace_period_sec: 3 # Grace period for brief exits (seconds)
 
 sudden_movement:
   vel_threshold_px_per_sec: 150 # Speed threshold for "fast" movement (px/s)

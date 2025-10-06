@@ -1,0 +1,52 @@
+# BotSort Configuration - Optimized for Stable ID Persistence
+# This configuration minimizes ID switching and improves tracking continuity
+
+tracker_type: botsort
+
+# Detection Thresholds
+track_high_thresh: 0.3     # LOWERED: Accept lower confidence detections (helps with partial occlusion)
+track_low_thresh: 0.15     # LOWERED: Second-stage recovery for very weak detections
+new_track_thresh: 0.7      # HIGHER: More strict on creating NEW tracks (reduces ID proliferation)
+
+# Track Lifecycle
+track_buffer: 120          # Keep lost tracks for 200 frames (~6.67 sec @ 30fps)
+                          # This handles brief occlusions without keeping "ghosts" too long
+
+# Matching & Association  
+match_thresh: 0.75          
+# HIGHER: Stricter matching threshold (0.7-0.8 is good)
+                          # Lower values make it easier to match wrong boxes
+fuse_score: True           # Fuse detection confidence with IoU for better matching
+
+# Global Motion Compensation (helps with camera movement)
+gmc_method: sparseOptFlow  # Compensates for camera shake/movement
+                          # Options: sparseOptFlow (best), orb (faster), none (static camera)
+
+# ReID (Re-Identification) Settings
+# ReID helps re-identify people after long occlusions using appearance features
+proximity_thresh: 0.5      # Minimum IoU to consider for ReID matching
+appearance_thresh: 0.2      # LOWER: More lenient appearance matching
+                          # (Since we're using detector features, not dedicated ReID model)
+with_reid: True            # Enable ReID using YOLO's feature embeddings
+model: auto                # Use YOLO's built-in features (no external ReID model needed)
+
+# EXPLANATION OF KEY PARAMETERS:
+# 
+# track_buffer (60 frames):
+#   - Too low (10-20): IDs lost quickly during brief occlusions
+#   - Too high (200-300): Old "ghost" tracks interfere with new detections
+#   - Sweet spot: 1-3 seconds worth of frames
+#
+# new_track_thresh (0.6 - HIGHER):
+#   - Prevents creating new IDs for already-tracked persons
+#   - If you see duplicate IDs, INCREASE this value to 0.7
+#
+# match_thresh (0.7 - HIGHER):
+#   - How similar boxes must be to match (IoU-based)
+#   - Too low: Wrong matches → ID switches
+#   - Too high: Missed matches → new IDs created
+#   - 0.7-0.8 is generally stable
+#
+# appearance_thresh (0.25 - LOWER):
+#   - Since we're using YOLO features (not dedicated ReID), lower is better
+#   - Helps re-identify person after occlusion using visual appearance
