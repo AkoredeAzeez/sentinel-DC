@@ -5,6 +5,7 @@ from .loitering_detector import LoiteringDetector
 from .new_loitering_detector import NewLoiteringDetector
 from .clustering_detector import ClusteringDetector
 from .sudden_movement_detector import SuddenMovementDetector
+from .new_sudden_movement_detector import NewSuddenMovementDetector
 
 __all__ = [
     'BaseDetector',
@@ -12,5 +13,6 @@ __all__ = [
     'LoiteringDetector',
     'NewLoiteringDetector',
     'ClusteringDetector',
-    'SuddenMovementDetector'
+    'SuddenMovementDetector',
+    'NewSuddenMovementDetector'
 ]
