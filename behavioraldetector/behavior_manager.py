@@ -9,7 +9,8 @@ from detectors import (
     ClusteringDetector,
     ###LoiteringDetector,
     NewLoiteringDetector,
-    SuddenMovementDetector
+    ###SuddenMovementDetector
+    NewSuddenMovementDetector
 )
 from detectors.timer import Timer
 from geofence.interactive import InteractivePolygonGeofence
@@ -85,11 +86,15 @@ class BehaviorManager:
         self.detectors.append(self.clustering_detector)
         
         # Sudden movement detector
-        self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
-        self.detectors.append(self.sudden_movement_detector)
+        # self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
+        # self.detectors.append(self.sudden_movement_detector)
+        
+        self.new_sudden_movement_detector = NewSuddenMovementDetector(config, self.timer)
+        self.detectors.append(self.new_sudden_movement_detector)
         
         # Alert management
         self.active_alerts = []
+        self.detectors = [self.new_sudden_movement_detector]
     
     def analyze(self, tracked_objects: List[Dict]) -> List[Dict[str, Any]]:
         """
@@ -168,24 +173,11 @@ class BehaviorManager:
             print("DEBUG: Interactive geofence setup complete, detector updated")
         return success
     
-    # Status methods for individual detectors
-    def get_loitering_status(self) -> Dict:
-        """Get detailed status from loitering detector"""
-        return self.loitering_detector.get_status()
-    
-    def get_sudden_movement_status(self) -> Dict:
-        """Get status of the sudden movement detector"""
-        if hasattr(self.sudden_movement_detector, 'get_status'):
-            return self.sudden_movement_detector.get_status()
-        return {}
-    
     def get_comprehensive_status(self) -> Dict[str, Any]:
         """Get comprehensive status from all detectors"""
         status = {
             'frame_count': self.timer.frame,
             'geofence': self.get_geofence_status(),
-            'loitering': self.get_loitering_status(),
-            'sudden_movement': self.get_sudden_movement_status()
         }
         
         # Add clustering status if available
