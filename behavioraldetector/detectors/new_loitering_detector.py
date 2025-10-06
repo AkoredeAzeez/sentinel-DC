@@ -13,7 +13,8 @@ class NewLoiteringDetector(BaseDetector):
         super().__init__(config, timer)
         self.cfg = config.get('new_loiter', {})
 
-        self.spatial_threshold_px = self.cfg.get('spatial_threshold_px', 100)
+        self.min_spatial_threshold_px = self.cfg.get('min_spatial_threshold_px', 100)
+        self.max_spatial_threshold_px = self.cfg.get('max_spatial_threshold_px', 100)
         self.temporal_threshold_sec = self.cfg.get('temporal_threshold_sec', 15)
         self.grace_period_sec = self.cfg.get('grace_period_sec', 1)
 
@@ -28,33 +29,41 @@ class NewLoiteringDetector(BaseDetector):
         self.debug_overlay = None
         overlay_data = []
         for track_id, positions in self.position_history.items():
-            if len(positions) < self.min_positions:
+            if len(positions) < self.min_positions + self.timer.seconds_to_frames(self.grace_period_sec):
                 continue
 
             max_dist, avg_x, avg_y = self._calculate_max_distance(positions)
             overlay_data.append((avg_x, avg_y, max_dist, track_id))
-            is_loitering = max_dist <= self.spatial_threshold_px
-            confidence = max(0, 1 - max_dist / self.spatial_threshold_px)
-
-            events.append(DetectionEvent(
-                event_type=EventType.LOITERING.value,
-                confidence=confidence,
-                track_ids=[track_id],
-                description=f"Person#{track_id} has been loitering within {max_dist:.1f}px for ~{self.timer.frames_to_seconds(len(positions)):.2f}s.",
-                detected=is_loitering,
-                timestamp=self.timer.time(),
-                metadata={
-                    'max_dist_px': max_dist,
-                    'spatial_threshold_px': self.spatial_threshold_px,
-                    'temporal_threshold_sec': self.temporal_threshold_sec,
-                    'position_count': len(positions),
-                }
-            ))
+            is_loitering = self.min_spatial_threshold_px <= max_dist <= self.max_spatial_threshold_px
+            
+            if is_loitering:
+                confidence = max(0, 1 - max_dist / self.max_spatial_threshold_px)
+                if len(positions) > self.min_positions:
+                    time_description = f"a while"
+                else:
+                    time_description = f"~{self.timer.frames_to_seconds(len(positions)):.2f}s"
+                
+                events.append(DetectionEvent(
+                    event_type=EventType.LOITERING.value,
+                    confidence=confidence,
+                    track_ids=[track_id],
+                    description=f"Person#{track_id} has been within {max_dist:.1f}px for {time_description}.",
+                    detected=is_loitering,
+                    timestamp=self.timer.time(),
+                    metadata={
+                        'max_dist_px': max_dist,
+                        'min_spatial_threshold_px': self.min_spatial_threshold_px,
+                        'max_spatial_threshold_px': self.max_spatial_threshold_px,
+                        'temporal_threshold_sec': self.temporal_threshold_sec,
+                        'position_count': len(positions),
+                    }
+                ))
         
         def debug_overlay(frame: MatLike) -> MatLike:
             overlay = frame.copy()
             for avg_x, avg_y, max_dist, track_id in overlay_data:
-                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.spatial_threshold_px), (0, 0, 255), 2)
+                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.min_spatial_threshold_px), (0, 0, 255), 2)
+                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.max_spatial_threshold_px), (0, 0, 255), 2)
                 cv2.circle(overlay, (int(avg_x), int(avg_y)), int(max_dist), (255, 0, 0), 2)
             alpha = 0.3
             cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0, frame)
