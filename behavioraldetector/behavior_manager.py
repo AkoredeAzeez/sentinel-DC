@@ -8,9 +8,9 @@ from detectors import (
     TailgatingDetector, 
     ClusteringDetector,
     ###LoiteringDetector,
-    NewLoiteringDetector,
+    LoiteringDetector,
     ###SuddenMovementDetector
-    NewSuddenMovementDetector
+    SuddenMovementDetector
 )
 from detectors.timer import Timer
 from geofence.interactive import InteractivePolygonGeofence
@@ -78,8 +78,8 @@ class BehaviorManager:
         #self.loitering_detector = LoiteringDetector(config, self.timer)
         #self.detectors.append(self.loitering_detector)
 
-        self.new_loitering_detector = NewLoiteringDetector(config, self.timer)
-        self.detectors.append(self.new_loitering_detector)
+        self.loitering_detector = LoiteringDetector(config, self.timer)
+        self.detectors.append(self.loitering_detector)
         
         # Clustering detector
         self.clustering_detector = ClusteringDetector(config, self.timer, frame_width, frame_height)
@@ -89,12 +89,12 @@ class BehaviorManager:
         # self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
         # self.detectors.append(self.sudden_movement_detector)
         
-        self.new_sudden_movement_detector = NewSuddenMovementDetector(config, self.timer)
-        self.detectors.append(self.new_sudden_movement_detector)
+        self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
+        self.detectors.append(self.sudden_movement_detector)
         
         # Alert management
         self.active_alerts = []
-        # self.detectors = [self.new_sudden_movement_detector]
+        # self.detectors = [self.sudden_movement_detector]
     
     def analyze(self, tracked_objects: List[Dict]) -> List[Dict[str, Any]]:
         """
