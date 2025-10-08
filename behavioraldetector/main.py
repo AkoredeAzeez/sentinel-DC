@@ -185,11 +185,40 @@ def main():
     print(f"\nSecurity Level '{security_mode.upper()}' Parameters:")
     if 'loiter' in behavior_cfg:
         loiter_cfg = behavior_cfg['loiter']
-        print(f"- Loitering time threshold: {loiter_cfg['time_seconds']}s")
-        print(f"- Loitering spatial threshold: {loiter_cfg['spatial_spread_px']}px")
+        min_radius = loiter_cfg.get('min_spatial_threshold_px')
+        max_radius = loiter_cfg.get('max_spatial_threshold_px')
+        temporal_threshold = loiter_cfg.get('temporal_threshold_sec')
+        grace_period = loiter_cfg.get('grace_period_sec')
+        if min_radius is not None and max_radius is not None:
+            print(f"- Loitering radius: {min_radius}px–{max_radius}px")
+        elif min_radius is not None:
+            print(f"- Loitering min radius: {min_radius}px")
+        elif max_radius is not None:
+            print(f"- Loitering max radius: {max_radius}px")
+        if temporal_threshold is not None:
+            print(f"- Loitering time threshold: {temporal_threshold}s")
+        if grace_period is not None:
+            print(f"- Loitering grace period: {grace_period}s")
     if 'sudden_movement' in behavior_cfg:
         sudden_cfg = behavior_cfg['sudden_movement']
-        print(f"- Sudden movement threshold: {sudden_cfg['vel_threshold_px_per_sec']}px/s")
+        normal_window = sudden_cfg.get('normal_window_sec')
+        sudden_window = sudden_cfg.get('sudden_window_sec')
+        normalized_threshold = sudden_cfg.get('normalized_threshold')
+        stationary_threshold = sudden_cfg.get('stationary_threshold')
+        grace_period = sudden_cfg.get('grace_period_sec')
+        if normal_window is not None and sudden_window is not None:
+            print(f"- Sudden movement windows: normal {normal_window}s | sudden {sudden_window}s")
+        else:
+            if normal_window is not None:
+                print(f"- Sudden movement normal window: {normal_window}s")
+            if sudden_window is not None:
+                print(f"- Sudden movement detection window: {sudden_window}s")
+        if normalized_threshold is not None:
+            print(f"- Sudden movement normalized threshold: {normalized_threshold}")
+        if stationary_threshold is not None:
+            print(f"- Sudden movement stationary speed: {stationary_threshold}px/s")
+        if grace_period is not None:
+            print(f"- Sudden movement grace period: {grace_period}s")
     if 'clustering' in behavior_cfg:
         cluster_cfg = behavior_cfg['clustering']
         print(f"- Clustering group size: {cluster_cfg['group_size']} people")
