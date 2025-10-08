@@ -94,7 +94,7 @@ class BehaviorManager:
         
         # Alert management
         self.active_alerts = []
-        self.detectors = [self.new_sudden_movement_detector]
+        # self.detectors = [self.new_sudden_movement_detector]
     
     def analyze(self, tracked_objects: List[Dict]) -> List[Dict[str, Any]]:
         """
