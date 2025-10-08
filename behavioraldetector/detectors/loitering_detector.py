@@ -11,7 +11,9 @@ from .base_detector import BaseDetector, DetectionEvent, EventType
 class LoiteringDetector(BaseDetector):
     def __init__(self, config: Dict[str, Any], timer: Timer):
         super().__init__(config, timer)
-        self.cfg = config.get('new_loiter', {})
+        self.cfg = config.get('loiter', {})
+        if not self.cfg:
+            raise Warning("LoiteringDetector configuration missing 'loiter' section.")
 
         self.min_spatial_threshold_px = self.cfg.get('min_spatial_threshold_px', 100)
         self.max_spatial_threshold_px = self.cfg.get('max_spatial_threshold_px', 100)

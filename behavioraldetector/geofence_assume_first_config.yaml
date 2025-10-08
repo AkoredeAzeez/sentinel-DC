@@ -19,31 +19,14 @@ clustering:
   time_threshold: 120.0 # Time threshold for clustering alerts (seconds)
 
 loiter:
-  time_seconds: 10 # Basic loitering time threshold (seconds)
-  spatial_spread_px: 50 # Maximum spatial spread for loitering (pixels)
-  movement_threshold_px: 30 # Movement threshold to reset loitering (pixels)
-  alert_interval_sec: 30 # Interval between loitering alerts (seconds)
-
-new_loiter:
   min_spatial_threshold_px: 25 # Min spatial threshold for loitering area (pixels)
   max_spatial_threshold_px: 100 # Max spatial threshold for loitering area (pixels)
   temporal_threshold_sec: 15 # Min time threshold for loitering (seconds)
   grace_period_sec: 3 # Grace period for brief exits (seconds)
 
-new_sudden_movement:
+sudden_movement:
   normal_window_sec: 1.0 # Time window to establish normal movement (seconds)
   sudden_window_sec: 0.1 # Time window to detect sudden changes (seconds)
-  normalized_threshold: 2.5 # Relative acceleration threshold
+  normalized_threshold: 3 # Relative acceleration threshold
   stationary_threshold: 5 # Below this is considered stationary (px/s)
   grace_period_sec: 0.1 # Grace period for brief exits (seconds)
-
-sudden_movement:
-  vel_threshold_px_per_sec: 150 # Speed threshold for "fast" movement (px/s)
-  acceleration_threshold: 200 # Acceleration threshold (px/s²)
-  direction_change_threshold: 120 # Degrees for sharp turns
-  min_movement_distance: 20 # Minimum pixels to consider movement
-  min_speed_for_direction: 30 # Minimum speed to calculate direction
-  sudden_acceleration_factor: 3.0 # 3x speed increase = sudden acceleration
-  sudden_deceleration_factor: 0.3 # 70% speed drop = sudden stop
-  erratic_direction_changes: 3 # Direction changes in time window for erratic behavior
-  erratic_time_window: 5.0 # Time window for erratic detection (seconds)

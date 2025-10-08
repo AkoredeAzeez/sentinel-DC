@@ -12,7 +12,9 @@ Velocity = Tuple[float, float]
 class SuddenMovementDetector(BaseDetector):
     def __init__(self, config: Dict[str, Any], timer: Timer):
         super().__init__(config, timer)
-        self.cfg = config.get('new_sudden_movement', {})
+        self.cfg = config.get('sudden_movement', {})
+        if not self.cfg:
+            raise Warning("SuddenMovementDetector configuration missing 'sudden_movement' section.")
 
         self.normal_window_sec = self.cfg.get('normal_window_sec', 2.0)
         self.sudden_window_sec = self.cfg.get('sudden_window_sec', 0.5)
