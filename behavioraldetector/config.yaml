@@ -4,15 +4,7 @@ input: "./samples/tailgating.mp4"
 #input: "./samples/car park.mp4"
 #input: "./samples/robbery-far.mp4"
 yolo_weights: "yolo11n.pt"
-tracker:
-  type: ".traker_configs/botsort_modified.yaml"
-  botsort:
-    track_thresh: 0.5
-    match_thresh: 0.8
-    buffer_size: 30
-  deepsort:
-    max_age: 800
-    n_init: 3
+
 
 frame_rate_override: 0
 
