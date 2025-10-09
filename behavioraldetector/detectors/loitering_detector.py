@@ -5,7 +5,7 @@ import cv2
 from cv2.typing import MatLike
 
 from .timer import Timer
-from .base_detector import BaseDetector, DetectionEvent, EventType
+from .base_detector import BaseDetector, DetectionEvent, EventType, TrackedObject
 
 
 class LoiteringDetector(BaseDetector):
@@ -23,7 +23,7 @@ class LoiteringDetector(BaseDetector):
         self.position_history = defaultdict(list)
         self.min_positions = self.timer.seconds_to_frames(self.temporal_threshold_sec)
 
-    def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
+    def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
         self._trim_position_history()
         self._update_position_history(tracked_objects)
         
@@ -85,7 +85,7 @@ class LoiteringDetector(BaseDetector):
                 if frame >= cutoff_frame
             ]
     
-    def _update_position_history(self, tracked_objects: List[Dict]):
+    def _update_position_history(self, tracked_objects: List[TrackedObject]):
         for tracked_object in tracked_objects:
             track_id = int(tracked_object['track_id'])
             t,l,b,r = tracked_object["tlbr"]

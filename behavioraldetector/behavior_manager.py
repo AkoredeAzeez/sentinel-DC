@@ -3,6 +3,7 @@ Refactored Behavior Manager - orchestrates multiple specialized detectors.
 Updated to use refactored LoiteringDetector that follows BaseDetector interface.
 """
 from typing import Iterable, List, Dict, Any
+from detectors.base_detector import TrackedObject
 from detectors import (
     BaseDetector, 
     TailgatingDetector, 
@@ -96,7 +97,7 @@ class BehaviorManager:
         self.active_alerts = []
         # self.detectors = [self.sudden_movement_detector]
     
-    def analyze(self, tracked_objects: List[Dict]) -> List[Dict[str, Any]]:
+    def analyze(self, tracked_objects: List[TrackedObject]) -> List[Dict[str, Any]]:
         """
         Analyze tracked objects using all detectors
         
