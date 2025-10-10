@@ -6,9 +6,9 @@ Handles all tailgating-related detection logic using geofence-based approach
 import numpy as np
 import time
 from collections import defaultdict, deque
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional, Tuple, cast
 
-from .base_detector import BaseDetector, DetectionEvent, EventType
+from .base_detector import BaseDetector, DetectionEvent, EventType, TrackedObject
 from geofence.geofence_manager import GeofenceManager
 from geofence.interactive import InteractivePolygonGeofence
 from .timer import Timer
@@ -96,7 +96,7 @@ class TailgatingDetector(BaseDetector):
         # Tailgating buffer for legacy compatibility
         self.tailgate_buffer = deque()
     
-    def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
+    def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
         """
         Main analysis method following BaseDetector interface
         
@@ -125,7 +125,8 @@ class TailgatingDetector(BaseDetector):
             if tlbr is None and "bbox" in obj:
                 # Convert bbox [x, y, w, h] to tlbr [top, left, bottom, right]
                 bbox = obj["bbox"]
-                tlbr = [bbox[1], bbox[0], bbox[1] + bbox[3], bbox[0] + bbox[2]]
+                bbox = cast(List[float], bbox)
+                tlbr = (bbox[1], bbox[0], bbox[1] + bbox[3], bbox[0] + bbox[2])
             
             if tlbr is not None:
                 cx, cy = self.center_from_tlbr(tlbr)

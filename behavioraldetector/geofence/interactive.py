@@ -65,6 +65,7 @@ class InteractiveGeofenceCreator:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         
         # Read a few frames to get the latest one
+        frame = None
         for _ in range(5):
             ret, frame = cap.read()
             if not ret:

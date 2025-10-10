@@ -8,7 +8,7 @@ import numpy as np
 from collections import defaultdict, deque
 from typing import List, Dict, Tuple
 
-from .base_detector import BaseDetector, DetectionEvent, EventType
+from .base_detector import BaseDetector, DetectionEvent, EventType, TrackedObject
 from .timer import Timer
 
 class ClusteringDetector(BaseDetector):
@@ -60,7 +60,7 @@ class ClusteringDetector(BaseDetector):
         
         print(f"ClusteringDetector initialized: {frame_width}x{frame_height}, adaptive_radius={self.adaptive_radius:.1f}px")
     
-    def _extract_positions(self, tracked_objects: List[Dict]) -> Dict[int, Tuple[int, int, float]]:
+    def _extract_positions(self, tracked_objects: List[TrackedObject]) -> Dict[int, Tuple[int, int, float]]:
         """
         Extract positions from tracked objects
         
@@ -366,7 +366,7 @@ class ClusteringDetector(BaseDetector):
                 if history and timestamp - history[-1][2] > inactive_threshold:
                     del self.position_history[track_id]
     
-    def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
+    def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
         """
         Analyze tracked objects for clustering behaviors
         

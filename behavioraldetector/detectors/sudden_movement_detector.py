@@ -4,7 +4,7 @@ from collections import defaultdict
 import cv2
 from cv2.typing import MatLike
 
-from .base_detector import BaseDetector, DetectionEvent, EventType
+from .base_detector import BaseDetector, DetectionEvent, EventType, TrackedObject
 from .timer import Timer
 
 Velocity = Tuple[float, float]
@@ -27,7 +27,7 @@ class SuddenMovementDetector(BaseDetector):
             self.normal_window_sec + self.sudden_window_sec
         )
 
-    def analyze(self, tracked_objects: List[Dict]) -> List[DetectionEvent]:
+    def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
         self._trim_position_history()
         self._update_position_history(tracked_objects)
         
@@ -105,7 +105,7 @@ class SuddenMovementDetector(BaseDetector):
                 if frame >= cutoff_frame
             ]
     
-    def _update_position_history(self, tracked_objects: List[Dict]):
+    def _update_position_history(self, tracked_objects: List[TrackedObject]):
         for tracked_object in tracked_objects:
             track_id = int(tracked_object['track_id'])
             t,l,b,r = tracked_object["tlbr"]
@@ -113,7 +113,7 @@ class SuddenMovementDetector(BaseDetector):
             y = (t + b) / 2
             self.position_history[track_id].append((self.timer.frame, x, y))
     
-    def _calculate_velocities(self, positions: List[Tuple]) -> Tuple[Velocity, Velocity, Velocity]:
+    def _calculate_velocities(self, positions: List[Tuple[int, float, float]]) -> Tuple[Velocity, Velocity, Velocity]:
         sudden_frames = self.timer.seconds_to_frames(self.sudden_window_sec)
         
         normal_positions = positions[:-sudden_frames]
@@ -127,7 +127,7 @@ class SuddenMovementDetector(BaseDetector):
         
         return normal_velocity, sudden_velocity, velocity_difference
         
-    def _calculate_velocity(self, positions: List[Tuple]) -> Tuple[float, float]:
+    def _calculate_velocity(self, positions: List[Tuple[int, float, float]]) -> Tuple[float, float]:
         if len(positions) < 2:
             return (0.0, 0.0)
         
