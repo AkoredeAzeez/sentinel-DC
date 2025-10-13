@@ -40,6 +40,19 @@ dist/
 *.engine
 *.trt
 *.pb
+# Common weight directories / names
+weights/
+models/
+checkpoints/
+*.weights
+.cache/torch/*
+
+
+# If you previously committed large model files, to stop tracking them run:
+# git rm --cached path/to/file.pt
+# or to remove all matching patterns (run from repository root):
+# git ls-files -z "*.pt" | xargs -0 git rm --cached --ignore-unmatch
+# then commit the removal and push.
 
 
 
