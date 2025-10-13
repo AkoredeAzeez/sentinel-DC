@@ -372,7 +372,8 @@ def main():
                                    (geofence_points[0][0], geofence_points[0][1] - 10),
                                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
             
-            bm.reset_active_alerts()
+            # Do not reset active alerts each frame - keep them persistent
+            # bm.reset_active_alerts()
             
             # Process new events (simplified since all events now follow same format)
             for e in events:
@@ -380,7 +381,9 @@ def main():
                 msg = generate_alert_message(e, track_ids)
                 
                 if track_ids and msg:
-                    bm.add_active_alert((msg, track_ids))
+                    # Pass event type through so alerts can be filtered by type
+                    event_type = e.get('type')
+                    bm.add_active_alert((msg, track_ids), event_type)
                     print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
             
             # Remove alerts for tracks no longer in frame
@@ -412,9 +415,10 @@ def main():
                        (10, status_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
             status_y += 25
             
-            # Active alerts
+            # Active alerts (now stored as dicts with 'msg')
             alert_y = 100
-            for msg, _ in bm.active_alerts:
+            for alert in bm.active_alerts:
+                msg = alert.get('msg') if isinstance(alert, dict) else (alert[0] if isinstance(alert, (list, tuple)) else str(alert))
                 # Truncate long messages to fit on screen
                 display_msg = msg[:60] + "..." if len(msg) > 60 else msg
                 cv2.putText(frame, display_msg, (10, alert_y), 

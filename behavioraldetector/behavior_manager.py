@@ -92,9 +92,13 @@ class BehaviorManager:
         
         self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
         self.detectors.append(self.sudden_movement_detector)
-        
         # Alert management
+        # active_alerts holds dicts: { 'msg': str, 'track_ids': list, 'first_frame': int }
         self.active_alerts = []
+        # How long (seconds) to keep non-tailgating alerts after tracks disappear. 0 = remove immediately
+        self.alert_persistence_seconds = self.config.get('alert_persistence_seconds', 0)
+        # Tailgating-specific persistence (seconds). Keep tailgating alerts for this long after related tracks disappear.
+        self.tailgating_alert_persistence_seconds = self.config.get('tailgating_alert_persistence_seconds', 10)
         # self.detectors = [self.sudden_movement_detector]
     
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[Dict[str, Any]]:
@@ -199,12 +203,62 @@ class BehaviorManager:
     def reset_active_alerts(self):
         self.active_alerts.clear()
     
-    def add_active_alert(self, alert):
-        self.active_alerts.append(alert)
+    def add_active_alert(self, alert, event_type: str = None):
+        """
+        Add an active alert.
+
+        alert may be:
+          - (msg, track_ids)
+          - { 'msg': ..., 'track_ids': [...] }
+
+        event_type may be provided (e.g., 'tailgating', 'group_tailgating', etc.)
+        """
+        # Accept either tuple(msg, track_ids) or dict form
+        if isinstance(alert, (tuple, list)):
+            msg, track_ids = alert
+        elif isinstance(alert, dict):
+            msg = alert.get('msg')
+            track_ids = alert.get('track_ids', [])
+        else:
+            # Unknown format - ignore
+            return
+
+        # Avoid duplicate messages
+        for a in self.active_alerts:
+            if a.get('msg') == msg:
+                return
+
+        self.active_alerts.append({
+            'msg': msg,
+            'track_ids': list(track_ids) if track_ids is not None else [],
+            'first_frame': getattr(self, 'timer').frame if hasattr(self, 'timer') else 0,
+            'type': event_type
+        })
     
     def filter_active_alerts(self, current_ids: Iterable[int]):
-        self.active_alerts = [alert for alert in self.active_alerts 
-                              if any(tid in current_ids for tid in alert[1])]
+        max_frames = self.timer.seconds_to_frames(self.alert_persistence_seconds)
+        filtered = []
+        for alert in self.active_alerts:
+            # If any of the alert's track ids are still present, keep it
+            if any(tid in current_ids for tid in alert.get('track_ids', [])):
+                filtered.append(alert)
+                continue
+
+            # Tailgating alerts: keep for tailgating_alert_persistence_seconds even after tracks leave
+            if alert.get('type') in ('tailgating', 'group_tailgating', 'suspicious_entry'):
+                tail_max_frames = self.timer.seconds_to_frames(self.tailgating_alert_persistence_seconds)
+                age = self.timer.frame - alert.get('first_frame', 0)
+                if age < tail_max_frames:
+                    filtered.append(alert)
+                # else drop it
+                continue
+
+            # For other alerts, only keep if within the generic persistence window
+            age = self.timer.frame - alert.get('first_frame', 0)
+            if age < max_frames:
+                filtered.append(alert)
+
+        self.active_alerts = filtered
 
 
 # Configuration loader function

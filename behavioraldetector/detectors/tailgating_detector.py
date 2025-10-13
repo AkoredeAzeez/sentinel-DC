@@ -66,7 +66,12 @@ class TailgatingDetector(BaseDetector):
         self.group_formation_time = self.cfg.get('group_formation_time', 3.0)
         self.suspicious_gap_threshold = self.cfg.get('suspicious_gap', 1.0)
         self.door_open_timeout = self.cfg.get('door_open_timeout', 8.0)
-        self.door_alert_interval = self.cfg.get('door_alert_interval', 10.0)
+        self.door_alert_interval = self.cfg.get('door_alert_interval', 5.0)
+        # Grace period before declaring door closed (seconds)
+        self.door_close_grace = self.cfg.get('door_close_grace', 1.0)
+        # Geofence overlap threshold: fraction of bbox-edge points that must lie inside
+        # Default 0.70 (70%) for 'mostly inside'. Make configurable to handle bbox offsets.
+        self.geofence_overlap_threshold = self.cfg.get('geofence_overlap_threshold', 0.70)
         
         # Convert time-based thresholds to frame-based
         self.tailgating_time_threshold_frames = self.timer.seconds_to_frames(self.tailgating_time_threshold)
@@ -188,11 +193,20 @@ class TailgatingDetector(BaseDetector):
     
     def update_door_state(self):
         """Update door state based on geofence occupancy"""
+        # If no people in geofence, wait a short grace period before closing the door
         if not self.people_in_door_geofence:
             if not getattr(self, 'door_was_closed', True):
-                self.reset_door_state()
+                # If we haven't recorded the potential close time, set it
+                if getattr(self, 'last_door_closed_frame', None) is None or self.last_door_closed_frame == 0:
+                    self.last_door_closed_frame = self.timer.frame
+                # If the grace period has passed since last seen, reset state
+                close_grace_frames = self.timer.seconds_to_frames(self.door_close_grace)
+                if (self.timer.frame - self.last_door_closed_frame) >= close_grace_frames:
+                    self.reset_door_state()
         else:
+            # Someone is in the geofence - mark door open and clear last_door_closed_frame
             self.door_was_closed = False
+            self.last_door_closed_frame = 0
     
     def check_bbox_geofence_overlap(self, tlbr) -> float:
         """
@@ -222,7 +236,7 @@ class TailgatingDetector(BaseDetector):
     def update_person_tracking(self, track_id, cx, cy, tlbr):
         """Update person tracking data for tailgating detection"""
         overlap_percent = self.check_bbox_geofence_overlap(tlbr)
-        is_in_door_zone = overlap_percent >= 0.75  # 75% overlap threshold
+        is_in_door_zone = overlap_percent >= self.geofence_overlap_threshold
         
         if track_id not in self.tailgate_persons:
             self.tailgate_persons[track_id] = {
@@ -383,7 +397,7 @@ class TailgatingDetector(BaseDetector):
                 person = self.tailgate_persons[tid]
                 if 'bbox' in person:
                     overlap = self.check_bbox_geofence_overlap(person['bbox'])
-                    if overlap >= 0.75:  # Only consider significantly inside people
+                    if overlap >= self.geofence_overlap_threshold:  # Only consider significantly inside people
                         current_ids_with_overlap[tid] = overlap
 
         if not hasattr(self, 'door_was_closed'):
@@ -404,7 +418,7 @@ class TailgatingDetector(BaseDetector):
                 ))
             elif tid != self.authorized_id and tid not in self.unauthorized_ids:
                 # Additional entry while door open - tailgating
-                if overlap >= 0.75:
+                if overlap >= self.geofence_overlap_threshold:
                     self.unauthorized_ids.add(tid)
                     detections.append(DetectionEvent(
                         detected=True,

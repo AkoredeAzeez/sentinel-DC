@@ -59,6 +59,30 @@ class ClusteringDetector(BaseDetector):
         self.duration_frames = self.timer.seconds_to_frames(self.duration_sec)
         
         print(f"ClusteringDetector initialized: {frame_width}x{frame_height}, adaptive_radius={self.adaptive_radius:.1f}px")
+
+        # Provide a debug overlay function for visualization in main loop
+        # Keep recent detection messages (description, timestamp)
+        self.last_detection_messages = deque(maxlen=10)
+
+        def debug_overlay(frame):
+            try:
+                import cv2
+                # Draw textual clustering alerts from recent detections
+                y = 100
+                for desc, ts in list(self.last_detection_messages):
+                    # Only show messages up to 10 seconds old
+                    if self.timer.time() - ts > 10.0:
+                        continue
+                    # Truncate long descriptions
+                    display_msg = desc if len(desc) <= 80 else desc[:77] + '...'
+                    cv2.putText(frame, display_msg, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.7, (0, 0, 255), 2)
+                    y += 28
+            except Exception:
+                # Never crash the main loop due to overlay issues
+                pass
+
+        self.debug_overlay = debug_overlay
     
     def _extract_positions(self, tracked_objects: List[TrackedObject]) -> Dict[int, Tuple[int, int, float]]:
         """
@@ -482,6 +506,12 @@ class ClusteringDetector(BaseDetector):
                         }
                     )
                     
+                    # Store recent detection message for debug overlay textual display
+                    try:
+                        self.last_detection_messages.append((description, timestamp))
+                    except Exception:
+                        pass
+
                     detections.append(detection)
         
         # Clean up old states

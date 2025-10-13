@@ -10,6 +10,7 @@ tailgating:
   door_open_timeout: 8.0 # Shorter door open timeout (seconds)
   door_alert_interval: 10.0 # Alert interval for door events (seconds)
   time_window_sec: 4.0 # Shorter analysis window (seconds)
+  geofence_overlap_threshold: 0.75 # Fraction of bbox-edge points required inside geofence
 
 clustering:
   group_size: 2 # Smaller group size for proximity clustering
