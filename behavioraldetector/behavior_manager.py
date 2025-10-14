@@ -92,6 +92,13 @@ class BehaviorManager:
         
         self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
         self.detectors.append(self.sudden_movement_detector)
+        # NEW: Pose-based detector (optional)
+        try:
+            from detectors.pose_detector import PoseAnalysisDetector
+            self.pose_detector = PoseAnalysisDetector(config, self.timer)
+            self.detectors.append(self.pose_detector)
+        except Exception:
+            self.pose_detector = None
         # Alert management
         # active_alerts holds dicts: { 'msg': str, 'track_ids': list, 'first_frame': int }
         self.active_alerts = []

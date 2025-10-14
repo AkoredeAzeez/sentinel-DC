@@ -4,6 +4,14 @@ from behavior_manager import BehaviorManager
 from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
 from utils import load_config, generate_alert_message, ask_for_doors, ask_for_security_level
+import os
+import time
+import threading
+import queue
+
+# Optional pose pipeline
+from pose_pipeline.pose_worker import PoseWorker
+from pose_pipeline.pose_utils import transform_keypoints, draw_skeleton
 
 
 def create_geofence_points(video_source, frame_width, frame_height):
@@ -159,6 +167,19 @@ def main():
     # Initialize BehaviorManager with selected configuration
     bm = initialize_behavior_manager(behavior_cfg, fps, has_doors, geofence_points, 
                                    frame_width, frame_height, security_mode)
+
+    # --- Pose pipeline setup (non-blocking worker) ---
+    enable_pose = cfg.get('pose', {}).get('enable', False)
+    pose_queue = queue.Queue(maxsize=cfg.get('pose', {}).get('queue_max_size', 50))
+    pose_results_map = {}
+    pose_lock = threading.Lock()
+    pose_stop_event = threading.Event()
+    pose_worker = None
+    if enable_pose:
+        pose_model_path = os.getenv('POSE_MODEL_PATH', cfg.get('pose', {}).get('model_path', 'yolo11n-pose.pt'))
+        pose_worker = PoseWorker(pose_model_path, pose_queue, pose_results_map, pose_lock, pose_stop_event, cfg.get('pose', {}))
+        pose_worker.start()
+        print(f"PoseWorker started with {pose_model_path}")
     
     # Display initialization summary
     print(f"\n{'='*50}")
@@ -311,6 +332,17 @@ def main():
                             'conf': conf,
                             'cls': cls
                         })
+                        # Enqueue a crop for pose processing (non-blocking)
+                        if enable_pose and pose_worker is not None:
+                            try:
+                                x1i, y1i, x2i, y2i = int(x1), int(y1), int(x2), int(y2)
+                                w = max(1, x2i - x1i)
+                                h = max(1, y2i - y1i)
+                                crop = frame[y1i:y1i+h, x1i:x1i+w].copy()
+                                pose_queue.put_nowait({'track_id': track_id, 'crop': crop, 'bbox': [x1i, y1i, w, h], 'timestamp': time.time()})
+                            except Exception:
+                                # queue full or invalid crop - skip
+                                pass
             
             # Update active IDs and detect potential ID switches
             disappeared_ids = track_id_stats['active_ids'] - current_frame_ids
@@ -324,6 +356,29 @@ def main():
             
             # Run behavior analysis (now all detectors are unified)
             try:
+                # Attach pose keypoints from worker results before analysis
+                if enable_pose:
+                    with pose_lock:
+                        for obj in tracked:
+                            tid = obj['track_id']
+                            if tid in pose_results_map:
+                                entry = pose_results_map.get(tid)
+                                kpts = entry.get('keypoints')
+                                if kpts is not None:
+                                    try:
+                                        bbox = obj.get('tlbr')
+                                        # Convert tlbr [y1,x1,y2,x2] to (x,y,w,h)
+                                        y1_, x1_, y2_, x2_ = bbox
+                                        x = int(x1_)
+                                        y = int(y1_)
+                                        w = int(x2_ - x1_)
+                                        h = int(y2_ - y1_)
+                                        frame_kpts = transform_keypoints(kpts, (x, y, w, h))
+                                        obj['pose_keypoints'] = frame_kpts
+                                        obj['pose_confidence'] = entry.get('confidence', 1.0)
+                                    except Exception:
+                                        pass
+
                 events = bm.analyze(tracked) if tracked else []
             except Exception as e:
                 print(f"Behavior analysis error on frame {frame_idx}: {e}")
@@ -357,6 +412,15 @@ def main():
                 label = f"ID:{tid} ({frames_tracked}f)"
                 cv2.putText(frame, label, (x1, y1-6), 
                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
+            # Draw skeletons for objects with pose_keypoints
+            if enable_pose:
+                for obj in tracked:
+                    if 'pose_keypoints' in obj:
+                        try:
+                            frame = draw_skeleton(frame, obj['pose_keypoints'], confs=None, conf_thresh=cfg.get('pose', {}).get('min_keypoint_confidence', 0.3))
+                        except Exception:
+                            pass
             
             # Draw geofence visualization (maintaining coordinate consistency)
             if has_doors and geofence_points:
@@ -471,6 +535,13 @@ def main():
         print(f"Unexpected error: {e}")
     
     finally:
+        # Shutdown pose worker if running
+        pose_stop_event.set()
+        if pose_worker is not None:
+            try:
+                pose_worker.stop()
+            except Exception:
+                pass
         # Clean up resources
         cap.release()
         out.release()
