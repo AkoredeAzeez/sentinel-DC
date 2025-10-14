@@ -32,9 +32,9 @@ class PoseWorker:
         self.lock = lock
         self.stop_event = stop_event
         self.cfg = cfg or {}
-        self.conf = self.cfg.get('confidence_threshold', 0.3)
+        self.conf = self.cfg.get('confidence_threshold', 0.5)
         self.queue_timeout = self.cfg.get('queue_timeout', 0.05)
-        self.max_age = self.cfg.get('max_results_age', 5.0)
+        self.max_age_frames = self.cfg.get('max_results_age', 10.0)
         self._thread = None
         self._model = None
         self._fps_ts = time.time()
@@ -144,7 +144,7 @@ class PoseWorker:
     def _cleanup_old(self):
         # Remove results older than max_age
         try:
-            cutoff = time.time() - self.max_age
+            cutoff = time.time() - self.max_age_frames
             with self.lock:
                 for k in list(self.results_map.keys()):
                     if self.results_map[k].get('timestamp', 0) < cutoff:

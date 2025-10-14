@@ -380,6 +380,15 @@ def main():
                                         pass
 
                 events = bm.analyze(tracked) if tracked else []
+
+                # DEBUG: Check if pose events are being generated
+                pose_events = [e for e in events if e.get('type') in [
+                    'criminal_behavior', 'suspicious_behavior', 'aggressive_behavior',
+                    'person_in_distress', 'group_coordination', 'blocking_behavior',
+                    'threatening_formation', 'stalking_behavior'
+                ]]
+                if pose_events:
+                    print(f"[DEBUG] Pose events detected: {len(pose_events)}")
             except Exception as e:
                 print(f"Behavior analysis error on frame {frame_idx}: {e}")
                 processing_errors += 1

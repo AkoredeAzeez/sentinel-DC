@@ -19,7 +19,7 @@ pose:
   iou_threshold: 0.45
   queue_max_size: 50
   queue_timeout: 0.05
-  max_results_age: 5.0
+  max_results_age_frames: 10.0
   min_keypoint_confidence: 0.3
   draw_skeleton: true
   skeleton_thickness: 2

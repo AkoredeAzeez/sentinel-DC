@@ -92,12 +92,20 @@ class BehaviorManager:
         
         self.sudden_movement_detector = SuddenMovementDetector(config, self.timer)
         self.detectors.append(self.sudden_movement_detector)
-        # NEW: Pose-based detector (optional)
-        try:
-            from detectors.pose_detector import PoseAnalysisDetector
-            self.pose_detector = PoseAnalysisDetector(config, self.timer)
-            self.detectors.append(self.pose_detector)
-        except Exception:
+        # NEW: Pose-based detector (if enabled in config)
+        if config.get('pose', {}).get('enable', False):
+            try:
+                from detectors.pose_detector import PoseAnalysisDetector
+                self.pose_detector = PoseAnalysisDetector(config, self.timer)
+                self.detectors.append(self.pose_detector)
+                print("✓ PoseAnalysisDetector initialized")
+            except ImportError as e:
+                print(f"⚠️  PoseAnalysisDetector not available: {e}")
+                self.pose_detector = None
+            except Exception as e:
+                print(f"⚠️  Failed to initialize PoseAnalysisDetector: {e}")
+                self.pose_detector = None
+        else:
             self.pose_detector = None
         # Alert management
         # active_alerts holds dicts: { 'msg': str, 'track_ids': list, 'first_frame': int }
