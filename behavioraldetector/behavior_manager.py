@@ -94,17 +94,29 @@ class BehaviorManager:
         self.detectors.append(self.sudden_movement_detector)
         # NEW: Pose-based detector (if enabled in config)
         if config.get('pose', {}).get('enable', False):
-            try:
-                from detectors.pose_detector import PoseAnalysisDetector
-                self.pose_detector = PoseAnalysisDetector(config, self.timer)
-                self.detectors.append(self.pose_detector)
-                print("✓ PoseAnalysisDetector initialized")
-            except ImportError as e:
-                print(f"⚠️  PoseAnalysisDetector not available: {e}")
-                self.pose_detector = None
-            except Exception as e:
-                print(f"⚠️  Failed to initialize PoseAnalysisDetector: {e}")
-                self.pose_detector = None
+                # Try the common module names for backward compatibility
+                imported = False
+                for module_name in ('detectors.pose_detector', 'detectors.pose_analysis_detector'):
+                    try:
+                        module = __import__(module_name, fromlist=['PoseAnalysisDetector'])
+                        PoseAnalysisDetector = getattr(module, 'PoseAnalysisDetector')
+                        self.pose_detector = PoseAnalysisDetector(config, self.timer)
+                        self.detectors.append(self.pose_detector)
+                        print(f"✓ PoseAnalysisDetector initialized from {module_name}")
+                        imported = True
+                        break
+                    except ImportError:
+                        # Try next candidate
+                        continue
+                    except Exception as e:
+                        print(f"⚠️  Failed to initialize PoseAnalysisDetector from {module_name}: {e}")
+                        imported = True
+                        self.pose_detector = None
+                        break
+
+                if not imported:
+                    print("⚠️  PoseAnalysisDetector not found (tried detectors.pose_detector and detectors.pose_analysis_detector)")
+                    self.pose_detector = None
         else:
             self.pose_detector = None
         # Alert management

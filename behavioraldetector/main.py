@@ -164,6 +164,13 @@ def main():
     # Initialize YOLO model
     model = YOLO(cfg['yolo_weights'])
     
+    # Ensure behavior config receives top-level pose settings so detectors can read them
+    try:
+        if 'pose' in cfg:
+            behavior_cfg.setdefault('pose', cfg.get('pose', {}))
+    except Exception:
+        pass
+
     # Initialize BehaviorManager with selected configuration
     bm = initialize_behavior_manager(behavior_cfg, fps, has_doors, geofence_points, 
                                    frame_width, frame_height, security_mode)

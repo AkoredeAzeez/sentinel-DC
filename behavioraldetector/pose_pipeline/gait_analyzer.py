@@ -1,35 +1,73 @@
+"""pose_pipeline.gait_analyzer
+
+Provides heuristics and signal-processing utilities to analyze human
+gait and single-frame poses for security-focused behavioral detection.
+
+Key capabilities:
+- Multi-frame gait pattern detection (stop-start, erratic paths, loop/loitering)
+- Single-frame pose/stance scoring (aggressive stance, arms-raised, crouch)
+- Multi-person/group formation analysis (tight groups, linear blocking, surrounding)
+
+Notes:
+- All heuristics are intentionally conservative and tuned for visual surveillance
+  footage. Thresholds can be adjusted via the `cfg` dictionary passed to
+  AdvancedGaitAnalyzer.
+- Input keypoints follow the COCO format: 17 keypoints with (x, y, confidence).
+
+Example usage:
+
+    from pose_pipeline.gait_analyzer import AdvancedGaitAnalyzer
+    ga = AdvancedGaitAnalyzer({'history_length': 60})
+    res = ga.analyze_gait(track_id, keypoint_sequence)
+
 """
-Advanced gait and pose analyzer for security/surveillance applications.
-Detects suspicious behavioral patterns through walking style and body posture analysis.
-"""
+
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Tuple, Optional
 import numpy as np
 
 
 class AdvancedGaitAnalyzer:
-    """Comprehensive gait and pose pattern analyzer."""
-    
+    """Comprehensive analyzer for gait and pose patterns.
+
+    Parameters
+    ----------
+    cfg : dict, optional
+        Configuration dictionary. Supported keys (defaults shown):
+          - history_length: 90  # frames retained for multi-frame analysis
+          - stop_start_pause: 0.3
+          - zigzag_angle: 30
+          - loop_distance: 50
+          - stalking_range: (30, 100)
+          - group_proximity: 150
+          - speed_change: 2.0
+
+    The analyzer is deliberately modular: multi-frame gait analysis
+    and single-frame pose analysis are separate entry points
+    (`analyze_gait`, `analyze_pose`). This makes testing and tuning
+    easier and keeps runtime predictable.
+    """
+
     def __init__(self, cfg: Dict[str, Any] = None):
         self.cfg = cfg or {}
-        
-        # History tracking (frames)
-        history_len = self.cfg.get('history_length', 90)  # ~3 seconds at 30fps
+
+        # History tracking window used by multi-frame methods
+        history_len = int(self.cfg.get('history_length', 90))  # default ~3s @30fps
         self.position_history = defaultdict(lambda: deque(maxlen=history_len))
         self.velocity_history = defaultdict(lambda: deque(maxlen=history_len))
         self.ankle_history = defaultdict(lambda: deque(maxlen=history_len))
         self.arm_swing_history = defaultdict(lambda: deque(maxlen=history_len))
         self.head_orientation_history = defaultdict(lambda: deque(maxlen=history_len))
         self.posture_history = defaultdict(lambda: deque(maxlen=history_len))
-        
-        # Detection thresholds
+
+        # Detection thresholds with safe defaults
         self.thresholds = {
-            'stop_start_pause_threshold': cfg.get('stop_start_pause', 0.3),  # speed ratio
-            'zigzag_angle_threshold': cfg.get('zigzag_angle', 30),  # degrees
-            'loop_distance_threshold': cfg.get('loop_distance', 50),  # pixels
-            'stalking_distance_range': cfg.get('stalking_range', (30, 100)),  # pixels
-            'group_proximity_threshold': cfg.get('group_proximity', 150),  # pixels
-            'speed_change_threshold': cfg.get('speed_change', 2.0),  # ratio
+            'stop_start_pause_threshold': float(self.cfg.get('stop_start_pause', 0.3)),
+            'zigzag_angle_threshold': float(self.cfg.get('zigzag_angle', 30.0)),
+            'loop_distance_threshold': float(self.cfg.get('loop_distance', 50.0)),
+            'stalking_distance_range': tuple(self.cfg.get('stalking_range', (30, 100))),
+            'group_proximity_threshold': float(self.cfg.get('group_proximity', 150.0)),
+            'speed_change_threshold': float(self.cfg.get('speed_change', 2.0)),
         }
     
     def analyze_gait(self, track_id: int, keypoint_sequence: List[Dict[str, Any]]) -> Dict[str, Any]:

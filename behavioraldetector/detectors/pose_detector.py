@@ -124,6 +124,10 @@ class PoseAnalysisDetector(BaseDetector):
                         'frame_num': self.current_frame
                     }
                 ))
+                try:
+                    print(f"[PoseAnalysisDetector][GAIT] emitted {event_type} for tid={tid} score={gait_res.get('anomaly_score',0):.3f}")
+                except Exception:
+                    pass
                 
                 self.last_alert_time[(tid, 'gait')] = time.time()
         
@@ -164,6 +168,10 @@ class PoseAnalysisDetector(BaseDetector):
                         'frame_num': self.current_frame
                     }
                 ))
+                try:
+                    print(f"[PoseAnalysisDetector][POSE] emitted {event_type} for tid={tid} score={pose_res.get('threat_level',0):.3f}")
+                except Exception:
+                    pass
                 
                 self.last_alert_time[(tid, 'pose')] = time.time()
         
@@ -220,6 +228,10 @@ class PoseAnalysisDetector(BaseDetector):
                         'frame_num': self.current_frame
                     }
                 ))
+                try:
+                    print(f"[PoseAnalysisDetector][GROUP] emitted {event_type} for tracks={group_track_ids} score={group_res.get('coordination_score',0):.3f}")
+                except Exception:
+                    pass
                 
                 self.last_alert_time[('group', 'all')] = time.time()
         

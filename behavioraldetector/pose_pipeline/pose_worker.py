@@ -99,26 +99,61 @@ class PoseWorker:
                 if results and len(results) > 0:
                     r = results[0]
                     try:
-                        k = r.keypoints.xy.cpu().numpy()[0]
-                        keypoints = k
-                        # confidence fallback
-                        kconf = None
+                        # Many ultralytics versions split xy and confidence; try to get xy first
+                        k_xy = None
+                        k_conf = None
+                        try:
+                            k_xy = r.keypoints.xy.cpu().numpy()[0]
+                        except Exception:
+                            k_xy = None
+
+                        # Try to get per-keypoint confidences if available
+                        try:
+                            # common attribute names
+                            k_conf = r.keypoints.conf.cpu().numpy()[0]
+                        except Exception:
+                            try:
+                                k_conf = r.keypoints.score.cpu().numpy()[0]
+                            except Exception:
+                                k_conf = None
+
+                        if k_xy is not None:
+                            # If we have xy and possibly conf, assemble (17,3)
+                            if k_conf is not None and len(k_conf) == k_xy.shape[0]:
+                                keypoints = np.hstack([k_xy, k_conf.reshape(-1, 1)])
+                            else:
+                                # No per-keypoint confs found, fall back to ones
+                                keypoints = np.hstack([k_xy, np.ones((k_xy.shape[0], 1))])
+                        else:
+                            keypoints = None
                     except Exception:
                         try:
                             k = getattr(r, 'keypoints', None)
                             if k is not None:
-                                keypoints = k
+                                # Ensure numpy array
+                                try:
+                                    keypoints = np.asarray(k)
+                                except Exception:
+                                    keypoints = k
                         except Exception:
                             keypoints = None
 
                 if keypoints is not None:
                     with self.lock:
+                        stored_conf = float(kconf) if kconf is not None else 1.0
+                        arr_k = np.asarray(keypoints)
                         self.results_map[track_id] = {
-                            'keypoints': np.asarray(keypoints),
-                            'confidence': float(kconf) if kconf is not None else 1.0,
+                            'keypoints': arr_k,
+                            'confidence': stored_conf,
                             'timestamp': ts,
                             'bbox': bbox
                         }
+                        # Debug log: show that we wrote a pose result for this track
+                        try:
+                            print(f"[PoseWorker] wrote results for track={track_id}: keypoints_shape={arr_k.shape}, confidence={stored_conf:.3f}")
+                        except Exception:
+                            # never fail the worker for logging issues
+                            pass
 
                 # mark processed
                 try:
