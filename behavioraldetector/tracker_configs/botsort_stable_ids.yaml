@@ -9,7 +9,7 @@ track_low_thresh: 0.15     # LOWERED: Second-stage recovery for very weak detect
 new_track_thresh: 0.7      # HIGHER: More strict on creating NEW tracks (reduces ID proliferation)
 
 # Track Lifecycle
-track_buffer: 120           # Keep lost tracks for 120 frames (~4 sec @ 30fps)
+track_buffer: 60           # Keep lost tracks for 60 frames (~2 sec @ 30fps)
                           # This handles brief occlusions without keeping "ghosts" too long
 
 # Matching & Association  

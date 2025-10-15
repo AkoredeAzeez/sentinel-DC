@@ -4,6 +4,7 @@ from .tailgating_detector import TailgatingDetector
 from .loitering_detector import LoiteringDetector
 from .clustering_detector import ClusteringDetector
 from .sudden_movement_detector import SuddenMovementDetector
+from .pose_detector import PoseAnalysisDetector
 
 __all__ = [
     'BaseDetector',
@@ -11,4 +12,5 @@ __all__ = [
     'LoiteringDetector',
     'ClusteringDetector',
     'SuddenMovementDetector'
+    ,'PoseAnalysisDetector'
 ]

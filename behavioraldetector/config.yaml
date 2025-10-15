@@ -1,8 +1,8 @@
 #input: "./samples/tailgating.mp4"
-#input: "./samples/robbery-close.mp4"
+input: "./samples/lop.mp4"
 #input: "./samples/test.mp4"
 #input: "./samples/car park.mp4"
-input: "./samples/robbery-far.mp4"
+#input: "./samples/robbery-far.mp4"
 yolo_weights: "yolo11x.pt"
 frame_rate_override: 0
 
@@ -10,3 +10,20 @@ frame_rate_override: 0
 # Does not affect model processing or output video
 display_scale: 1.0
 debug_overlay: True
+
+# --- Pose estimation configuration (added) ---
+pose:
+  enable: true
+  model_path: 'yolo11x-pose.pt'
+  confidence_threshold: 0.3
+  iou_threshold: 0.45
+  queue_max_size: 50
+  queue_timeout: 0.05
+  max_results_age_frames: 10.0
+  min_keypoint_confidence: 0.3
+  draw_skeleton: true
+  skeleton_thickness: 2
+  keypoint_radius: 3
+  stride_analysis_window: 30
+  gait_anomaly_threshold: 0.7
+  stance_anomaly_threshold: 0.6
