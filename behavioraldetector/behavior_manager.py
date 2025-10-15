@@ -2,6 +2,7 @@
 Refactored Behavior Manager - orchestrates multiple specialized detectors.
 Updated to use refactored LoiteringDetector that follows BaseDetector interface.
 """
+import time
 from typing import Iterable, List, Dict, Any
 from detectors.base_detector import TrackedObject
 from detectors import (
@@ -10,7 +11,7 @@ from detectors import (
     ClusteringDetector,
     ###LoiteringDetector,
     LoiteringDetector,
-    ###SuddenMovementDetector
+    ###SuddenMovementDetectory
     SuddenMovementDetector
 )
 from detectors.timer import Timer
@@ -126,6 +127,10 @@ class BehaviorManager:
         self.alert_persistence_seconds = self.config.get('alert_persistence_seconds', 0)
         # Tailgating-specific persistence (seconds). Keep tailgating alerts for this long after related tracks disappear.
         self.tailgating_alert_persistence_seconds = self.config.get('tailgating_alert_persistence_seconds', 10)
+        # Cooldown to avoid re-adding identical alerts too frequently (seconds)
+        self.alert_cooldown_seconds = self.config.get('alert_cooldown_seconds', 3)
+        # last emission timestamps keyed by (event_type, tuple(track_ids)) or ('msg', msg)
+        self._last_alert_ts = {}
         # self.detectors = [self.sudden_movement_detector]
     
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[Dict[str, Any]]:
@@ -250,17 +255,38 @@ class BehaviorManager:
             # Unknown format - ignore
             return
 
-        # Avoid duplicate messages
+        # Build a cooldown key: prefer (event_type, track_ids) for specificity
+        if track_ids:
+            try:
+                key = (event_type or 'generic', tuple(sorted(int(t) for t in track_ids)))
+            except Exception:
+                key = (event_type or 'generic', tuple(track_ids))
+        else:
+            # Fallback to message-level key
+            key = ('msg', msg)
+
+        now = time.time()
+        last = self._last_alert_ts.get(key)
+        if last is not None and (now - last) < self.alert_cooldown_seconds:
+            # Too soon to re-emit same alert
+            return False
+
+        # Avoid duplicate messages in active list (exact same msg)
         for a in self.active_alerts:
             if a.get('msg') == msg:
-                return
+                # Update timestamp so cooldown is respected and don't re-add
+                self._last_alert_ts[key] = now
+                return False
 
+        # Add the alert and record timestamp
         self.active_alerts.append({
             'msg': msg,
             'track_ids': list(track_ids) if track_ids is not None else [],
             'first_frame': getattr(self, 'timer').frame if hasattr(self, 'timer') else 0,
             'type': event_type
         })
+        self._last_alert_ts[key] = now
+        return True
     
     def filter_active_alerts(self, current_ids: Iterable[int]):
         max_frames = self.timer.seconds_to_frames(self.alert_persistence_seconds)
