@@ -258,6 +258,8 @@ def main():
     frame_idx = 0
     processing_errors = 0
     max_errors = 10  # Stop if too many errors occur
+    # Keep track of last printed active alerts to avoid repeating the same terminal logs
+    last_printed_alerts = []
     
     # Track ID stability monitoring
     track_id_stats = {
@@ -383,6 +385,14 @@ def main():
                                         frame_kpts = transform_keypoints(kpts, (x, y, w, h))
                                         obj['pose_keypoints'] = frame_kpts
                                         obj['pose_confidence'] = entry.get('confidence', 1.0)
+                                        # Update analyzer histories if available on the BehaviorManager
+                                        try:
+                                            if hasattr(bm, 'pose_detector') and getattr(bm, 'pose_detector') is not None:
+                                                analyzer = getattr(bm.pose_detector, 'gait_analyzer', None)
+                                                if analyzer is not None and hasattr(analyzer, 'update_track_history'):
+                                                    analyzer.update_track_history(tid, frame_kpts, bbox=[x, y, w, h], frame_num=frame_idx)
+                                        except Exception:
+                                            pass
                                     except Exception:
                                         pass
 
@@ -463,12 +473,32 @@ def main():
                 if track_ids and msg:
                     # Pass event type through so alerts can be filtered by type
                     event_type = e.get('type')
-                    bm.add_active_alert((msg, track_ids), event_type)
-                    print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
+                    added = bm.add_active_alert((msg, track_ids), event_type)
+                    if added:
+                        print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
             
             # Remove alerts for tracks no longer in frame
             current_ids = {obj['track_id'] for obj in tracked}
             bm.filter_active_alerts(current_ids)
+
+            # Only print active-alert changes to terminal (avoid repeating same messages each frame)
+            current_msgs = [a.get('msg') if isinstance(a, dict) else (a[0] if isinstance(a, (list, tuple)) else str(a)) for a in bm.active_alerts]
+            if current_msgs != last_printed_alerts:
+                # Summary line
+                if current_msgs:
+                    print(f"[FRAME {frame_idx}] ACTIVE ALERTS ({len(current_msgs)}): {current_msgs[0]}")
+                else:
+                    print(f"[FRAME {frame_idx}] ACTIVE ALERTS: none")
+
+                # Print added and removed notifications
+                added = [m for m in current_msgs if m not in last_printed_alerts]
+                removed = [m for m in last_printed_alerts if m not in current_msgs]
+                for m in added:
+                    print(f"[FRAME {frame_idx}] [ALERT ADDED] {m}")
+                for m in removed:
+                    print(f"[FRAME {frame_idx}] [ALERT REMOVED] {m}")
+
+                last_printed_alerts = list(current_msgs)
             
             # Display status and alerts on frame
             status_y = 30
@@ -495,22 +525,45 @@ def main():
                        (10, status_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
             status_y += 25
             
-            # Active alerts (now stored as dicts with 'msg')
+            # Active alerts (concise on-screen display)
+            # Show only alert type and primary ID(s) on the frame. Full message is logged to terminal.
             alert_y = 100
             for alert in bm.active_alerts:
-                msg = alert.get('msg') if isinstance(alert, dict) else (alert[0] if isinstance(alert, (list, tuple)) else str(alert))
-                # Truncate long messages to fit on screen
-                display_msg = msg[:60] + "..." if len(msg) > 60 else msg
-                cv2.putText(frame, display_msg, (10, alert_y), 
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
-                alert_y += 30
-                
+                # alert is expected to be dict: { 'msg': str, 'track_ids': [...], 'type': event_type }
+                event_type = (alert.get('type') or 'ALERT').upper().replace('_', ' ')
+                track_ids = alert.get('track_ids', []) if isinstance(alert, dict) else []
+
+                if track_ids:
+                    if len(track_ids) == 1:
+                        display_msg = f"{event_type}: ID {track_ids[0]}"
+                    else:
+                        # show up to three IDs to keep overlay compact
+                        display_msg = f"{event_type}: IDs {', '.join(str(t) for t in track_ids[:3])}"
+                else:
+                    display_msg = f"{event_type}"
+
+                # Draw concise alert text
+                try:
+                    cv2.putText(frame, display_msg, (10, alert_y),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
+                except Exception:
+                    try:
+                        cv2.putText(frame, display_msg, (10, alert_y),
+                                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 1)
+                    except Exception:
+                        pass
+
+                alert_y += 36
+
                 # Limit number of displayed alerts to prevent screen overflow
                 if alert_y > frame_height - 50:
-                    remaining = len(bm.active_alerts) - ((alert_y - 100) // 30)
+                    remaining = len(bm.active_alerts) - ((alert_y - 100) // 36)
                     if remaining > 0:
-                        cv2.putText(frame, f"... and {remaining} more alerts", 
-                                   (10, alert_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+                        try:
+                            cv2.putText(frame, f"... and {remaining} more alerts",
+                                       (10, alert_y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 1)
+                        except Exception:
+                            pass
                     break
             
             if cfg.get('debug_overlay'):

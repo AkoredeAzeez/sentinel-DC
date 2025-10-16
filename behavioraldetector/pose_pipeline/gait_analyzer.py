@@ -1,73 +1,48 @@
-"""pose_pipeline.gait_analyzer
-
-Provides heuristics and signal-processing utilities to analyze human
-gait and single-frame poses for security-focused behavioral detection.
-
-Key capabilities:
-- Multi-frame gait pattern detection (stop-start, erratic paths, loop/loitering)
-- Single-frame pose/stance scoring (aggressive stance, arms-raised, crouch)
-- Multi-person/group formation analysis (tight groups, linear blocking, surrounding)
-
-Notes:
-- All heuristics are intentionally conservative and tuned for visual surveillance
-  footage. Thresholds can be adjusted via the `cfg` dictionary passed to
-  AdvancedGaitAnalyzer.
-- Input keypoints follow the COCO format: 17 keypoints with (x, y, confidence).
-
-Example usage:
-
-    from pose_pipeline.gait_analyzer import AdvancedGaitAnalyzer
-    ga = AdvancedGaitAnalyzer({'history_length': 60})
-    res = ga.analyze_gait(track_id, keypoint_sequence)
-
 """
-
+Advanced gait and pose analyzer for security/surveillance applications.
+Detects suspicious behavioral patterns through walking style and body posture analysis.
+"""
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Tuple, Optional
 import numpy as np
 
 
 class AdvancedGaitAnalyzer:
-    """Comprehensive analyzer for gait and pose patterns.
-
-    Parameters
-    ----------
-    cfg : dict, optional
-        Configuration dictionary. Supported keys (defaults shown):
-          - history_length: 90  # frames retained for multi-frame analysis
-          - stop_start_pause: 0.3
-          - zigzag_angle: 30
-          - loop_distance: 50
-          - stalking_range: (30, 100)
-          - group_proximity: 150
-          - speed_change: 2.0
-
-    The analyzer is deliberately modular: multi-frame gait analysis
-    and single-frame pose analysis are separate entry points
-    (`analyze_gait`, `analyze_pose`). This makes testing and tuning
-    easier and keeps runtime predictable.
-    """
-
+    """Comprehensive gait and pose pattern analyzer."""
+    
     def __init__(self, cfg: Dict[str, Any] = None):
         self.cfg = cfg or {}
-
-        # History tracking window used by multi-frame methods
-        history_len = int(self.cfg.get('history_length', 90))  # default ~3s @30fps
+        
+        # History tracking (frames)
+        history_len = self.cfg.get('history_length', 90)  # ~3 seconds at 30fps
         self.position_history = defaultdict(lambda: deque(maxlen=history_len))
         self.velocity_history = defaultdict(lambda: deque(maxlen=history_len))
         self.ankle_history = defaultdict(lambda: deque(maxlen=history_len))
         self.arm_swing_history = defaultdict(lambda: deque(maxlen=history_len))
         self.head_orientation_history = defaultdict(lambda: deque(maxlen=history_len))
         self.posture_history = defaultdict(lambda: deque(maxlen=history_len))
-
-        # Detection thresholds with safe defaults
+        
+        # Detection thresholds (configurable)
         self.thresholds = {
-            'stop_start_pause_threshold': float(self.cfg.get('stop_start_pause', 0.3)),
-            'zigzag_angle_threshold': float(self.cfg.get('zigzag_angle', 30.0)),
-            'loop_distance_threshold': float(self.cfg.get('loop_distance', 50.0)),
-            'stalking_distance_range': tuple(self.cfg.get('stalking_range', (30, 100))),
-            'group_proximity_threshold': float(self.cfg.get('group_proximity', 150.0)),
-            'speed_change_threshold': float(self.cfg.get('speed_change', 2.0)),
+            'stop_start_pause_threshold': cfg.get('stop_start_pause', 0.3),  # speed ratio
+            'zigzag_angle_threshold': cfg.get('zigzag_angle', 30),  # degrees
+            'loop_distance_threshold': cfg.get('loop_distance', 50),  # pixels
+            'stalking_distance_range': cfg.get('stalking_range', (30, 100)),  # pixels
+            'group_proximity_threshold': cfg.get('group_proximity', 150),  # pixels
+            'speed_change_threshold': cfg.get('speed_change', 2.0),  # ratio
+
+            # Pose-specific thresholds and tuning
+            'min_keypoint_confidence': cfg.get('min_keypoint_confidence', 0.30),
+            'crouch_detection_threshold': cfg.get('crouch_detection_threshold', 0.6),
+            'crouch_reference_fraction': cfg.get('crouch_reference_fraction', 0.25),
+            'face_confidence_threshold': cfg.get('face_confidence_threshold', 0.30),
+            'wrist_confidence_threshold': cfg.get('wrist_confidence_threshold', 0.30),
+            'forward_lean_px': cfg.get('forward_lean_px', -20),
+            'arm_extension_px': cfg.get('arm_extension_px', 30),
+            'elbow_shoulder_y_px': cfg.get('elbow_shoulder_y_px', 20),
+            'arms_raised_px': cfg.get('arms_raised_px', 30),
+            'distress_shoulder_hip_px': cfg.get('distress_shoulder_hip_px', 40),
+            'distress_hand_torso_px': cfg.get('distress_hand_torso_px', 50),
         }
     
     def analyze_gait(self, track_id: int, keypoint_sequence: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -174,7 +149,7 @@ class AdvancedGaitAnalyzer:
         
         # Crouching/ducking
         crouch_score = self._detect_crouching(keypoints)
-        if crouch_score > 0.6:
+        if crouch_score > self.thresholds['crouch_detection_threshold']:
             indicators.append('crouching')
             threat_scores.append(crouch_score * 0.6)
         
@@ -348,10 +323,19 @@ class AdvancedGaitAnalyzer:
         else:
             metrics['hesitation_score'] = 0.0
         
-        # Crouch score
+        # Crouch score (normalize by estimated person height when possible)
         if len(shoulder_hip_dists) > 0:
             avg_sh_dist = np.mean(shoulder_hip_dists)
-            metrics['crouch_score'] = max(0.0, 1.0 - avg_sh_dist / 80.0)
+            # estimate average person height across seq where available
+            if len(person_heights := [h for h in getattr(self, '_last_person_heights', [])]) > 0:
+                mean_height = np.mean(person_heights)
+            else:
+                mean_height = 80.0
+            # Reference fraction expected for shoulder->hip (person-height fraction)
+            ref_frac = self.thresholds.get('crouch_reference_fraction', 0.25)
+            # Normalized - lower shoulder-hip relative to height increases score
+            normalized = avg_sh_dist / max(1.0, mean_height * ref_frac)
+            metrics['crouch_score'] = max(0.0, 1.0 - normalized)
         else:
             metrics['crouch_score'] = 0.0
         
@@ -386,37 +370,37 @@ class AdvancedGaitAnalyzer:
         """Detect if face keypoints have low confidence (hidden)."""
         # Face keypoints: 0-4 (nose, eyes, ears)
         face_conf = k[0:5, 2]
-        return np.mean(face_conf) < 0.3
+        return np.mean(face_conf) < self.thresholds['face_confidence_threshold']
     
     def _detect_hands_hidden(self, k: np.ndarray) -> bool:
         """Detect if wrist keypoints have low confidence."""
         # Wrists: 9 (left), 10 (right)
         wrist_conf = [k[9, 2], k[10, 2]]
-        return np.mean(wrist_conf) < 0.3
+        return np.mean(wrist_conf) < self.thresholds['wrist_confidence_threshold']
     
     def _detect_aggressive_stance(self, k: np.ndarray) -> float:
         """Detect forward lean, raised arms, clenched fists indicators."""
         score = 0.0
         
         try:
-            # Forward lean: shoulders ahead of hips
+            # Forward lean: shoulders ahead of hips (use configurable px)
             shoulders = (k[5][:2] + k[6][:2]) / 2
             hips = (k[11][:2] + k[12][:2]) / 2
             lean = shoulders[1] - hips[1]  # Negative = leaning forward
-            if lean < -20:
+            if lean < self.thresholds['forward_lean_px']:
                 score += 0.4
-            
+
             # Arms extended forward
             left_arm_ext = k[9][0] - k[5][0]  # Wrist ahead of shoulder
             right_arm_ext = k[10][0] - k[6][0]
-            if left_arm_ext > 30 or right_arm_ext > 30:
+            if left_arm_ext > self.thresholds['arm_extension_px'] or right_arm_ext > self.thresholds['arm_extension_px']:
                 score += 0.3
-            
+
             # Elbows at shoulder height (strike preparation)
             left_elbow_y = k[7][1]
             right_elbow_y = k[8][1]
             shoulder_y = (k[5][1] + k[6][1]) / 2
-            if abs(left_elbow_y - shoulder_y) < 20 or abs(right_elbow_y - shoulder_y) < 20:
+            if abs(left_elbow_y - shoulder_y) < self.thresholds['elbow_shoulder_y_px'] or abs(right_elbow_y - shoulder_y) < self.thresholds['elbow_shoulder_y_px']:
                 score += 0.3
                 
         except Exception:
@@ -427,17 +411,41 @@ class AdvancedGaitAnalyzer:
     def _detect_crouching(self, k: np.ndarray) -> float:
         """Detect crouched posture."""
         try:
+            # Confidence gating
+            min_conf = self.thresholds.get('min_keypoint_confidence', 0.30)
+            confs = [k[i, 2] for i in (5,6,11,12,13,14)]
+            if np.mean(confs) < min_conf:
+                return 0.0
+
             shoulders = (k[5][:2] + k[6][:2]) / 2
             hips = (k[11][:2] + k[12][:2]) / 2
             knees = (k[13][:2] + k[14][:2]) / 2
-            
+
             # Vertical distances
             shoulder_hip = abs(shoulders[1] - hips[1])
             hip_knee = abs(hips[1] - knees[1])
-            
-            # Crouching: small shoulder-hip distance, bent knees
-            crouch_ratio = shoulder_hip / max(1, hip_knee)
-            return max(0.0, 1.0 - crouch_ratio)
+
+            # Estimate person height from keypoints (robust to missing parts)
+            ys = [kp[1] for kp in k[:, :3] if kp[2] > min_conf]
+            if ys:
+                person_height = max(1.0, max(ys) - min(ys))
+            else:
+                person_height = max(1.0, shoulder_hip + hip_knee)
+
+            # Normalize distances by person height
+            shoulder_hip_norm = shoulder_hip / person_height
+            hip_knee_norm = hip_knee / person_height if person_height > 0 else hip_knee
+
+            # Use normalized ratio; smaller shoulder->hip relative to hip->knee increases crouch score
+            ratio = shoulder_hip_norm / max(0.01, hip_knee_norm)
+            score = max(0.0, 1.0 - ratio)
+
+            # Store person_height for sequence-level metrics if needed
+            if not hasattr(self, '_last_person_heights'):
+                self._last_person_heights = deque(maxlen=50)
+            self._last_person_heights.append(person_height)
+
+            return float(min(1.0, score))
         except Exception:
             return 0.0
     
@@ -447,9 +455,9 @@ class AdvancedGaitAnalyzer:
             shoulder_y = (k[5][1] + k[6][1]) / 2
             left_wrist_y = k[9][1]
             right_wrist_y = k[10][1]
-            
-            # Arms raised if wrists above shoulders
-            return left_wrist_y < shoulder_y - 30 or right_wrist_y < shoulder_y - 30
+
+            # Arms raised if wrists above shoulders (configurable offset)
+            return left_wrist_y < shoulder_y - self.thresholds['arms_raised_px'] or right_wrist_y < shoulder_y - self.thresholds['arms_raised_px']
         except Exception:
             return False
     
@@ -462,16 +470,16 @@ class AdvancedGaitAnalyzer:
             shoulders = (k[5][:2] + k[6][:2]) / 2
             hips = (k[11][:2] + k[12][:2]) / 2
             vertical_dist = abs(shoulders[1] - hips[1])
-            if vertical_dist < 40:
+            if vertical_dist < self.thresholds['distress_shoulder_hip_px']:
                 score += 0.5
-            
+
             # Hands near torso (clutching)
             torso_center = (shoulders + hips) / 2
             left_hand = k[9][:2]
             right_hand = k[10][:2]
             l_dist = np.linalg.norm(left_hand - torso_center)
             r_dist = np.linalg.norm(right_hand - torso_center)
-            if l_dist < 50 or r_dist < 50:
+            if l_dist < self.thresholds['distress_hand_torso_px'] or r_dist < self.thresholds['distress_hand_torso_px']:
                 score += 0.3
                 
         except Exception:
@@ -504,19 +512,155 @@ class AdvancedGaitAnalyzer:
         """Classify overall pose category."""
         if not indicators:
             return 'neutral'
-        
+
+        # High-priority single indicators
         if 'arms_raised' in indicators or 'aggressive_stance' in indicators:
             return 'threatening'
         if 'face_concealed' in indicators and 'hands_hidden' in indicators:
             return 'highly_suspicious'
         if 'distress' in indicators:
             return 'emergency'
-        if 'crouching' in indicators:
-            return 'suspicious'
+
+        # Multi-indicator cases are more actionable when described explicitly
         if len(indicators) >= 2:
-            return 'suspicious'
-        
+            # If crouching + other indicators, emphasize crouching combination
+            if 'crouching' in indicators:
+                return 'suspicious_crouching_multiple'
+            return 'suspicious_multiple_factors'
+
+        # Single-indicator cases (preserve crouching as a distinct alert)
+        single = indicators[0]
+        if single == 'crouching':
+            return 'suspicious_crouching'
+        if single == 'face_concealed':
+            return 'suspicious_face_concealment'
+        if single == 'hands_hidden':
+            return 'suspicious_hands_hidden'
+
+        # Default fallback
         return 'neutral'
+
+    # ----------------- Temporal history utilities -----------------
+    def update_track_history(self, track_id: int, keypoints: Optional[np.ndarray], bbox: Optional[Tuple[float, float, float, float]] = None, frame_num: Optional[int] = None):
+        """
+        Populate per-track history deques for temporal analysis.
+
+        Stores:
+          - position_history[track_id]: deque of {'pos': np.array([x,y]), 'frame': frame}
+          - velocity_history[track_id]: deque of {'v': float, 'frame': frame}
+          - ankle_history[track_id]: deque of {'left': np.array, 'right': np.array, 'frame': frame}
+          - arm_swing_history[track_id]: deque of {'left': np.array, 'right': np.array, 'frame': frame}
+        """
+        # lazy-init if removed earlier
+        if not hasattr(self, 'position_history'):
+            history_len = self.cfg.get('history_length', 90)
+            self.position_history = defaultdict(lambda: deque(maxlen=history_len))
+            self.velocity_history = defaultdict(lambda: deque(maxlen=history_len))
+            self.ankle_history = defaultdict(lambda: deque(maxlen=history_len))
+            self.arm_swing_history = defaultdict(lambda: deque(maxlen=history_len))
+
+        pos = None
+        # Try robust hip center from keypoints
+        if keypoints is not None and getattr(keypoints, 'shape', None) and keypoints.shape[0] == 17:
+            try:
+                hip_l = keypoints[11]
+                hip_r = keypoints[12]
+                if (hip_l[2] + hip_r[2]) / 2.0 > self.thresholds.get('min_keypoint_confidence', 0.3):
+                    pos = (hip_l[:2] + hip_r[:2]) / 2.0
+            except Exception:
+                pos = None
+
+        # Fallback to bbox center
+        if pos is None and bbox is not None:
+            x, y, w, h = bbox
+            pos = np.array([x + w / 2.0, y + h / 2.0], dtype=float)
+
+        if pos is not None:
+            entry = {'pos': np.array(pos, dtype=float), 'frame': frame_num}
+            self.position_history[track_id].append(entry)
+
+            # compute velocity using last two positions
+            hist = self.position_history[track_id]
+            if len(hist) >= 2:
+                p_prev = hist[-2]['pos']
+                p_curr = hist[-1]['pos']
+                dt = 1.0
+                if hist[-1].get('frame') is not None and hist[-2].get('frame') is not None:
+                    dt = max(1e-3, hist[-1]['frame'] - hist[-2]['frame'])
+                v = float(np.linalg.norm(p_curr - p_prev) / dt)
+                self.velocity_history[track_id].append({'v': v, 'frame': frame_num})
+            else:
+                self.velocity_history[track_id].append({'v': 0.0, 'frame': frame_num})
+            # Optional debug logging
+            try:
+                if self.cfg.get('debug_history', False):
+                    print(f"[AdvancedGaitAnalyzer] update_track_history: tid={track_id} pos={pos} frame={frame_num}")
+            except Exception:
+                pass
+
+        # ankles and arm swing
+        if keypoints is not None and getattr(keypoints, 'shape', None) and keypoints.shape[0] == 17:
+            try:
+                left_ankle = keypoints[15][:2].astype(float)
+                right_ankle = keypoints[16][:2].astype(float)
+                self.ankle_history[track_id].append({'left': left_ankle, 'right': right_ankle, 'frame': frame_num})
+            except Exception:
+                pass
+
+            try:
+                left_wrist = keypoints[9][:2].astype(float)
+                right_wrist = keypoints[10][:2].astype(float)
+                left_shoulder = keypoints[5][:2].astype(float)
+                right_shoulder = keypoints[6][:2].astype(float)
+                left_swing = left_wrist - left_shoulder
+                right_swing = right_wrist - right_shoulder
+                self.arm_swing_history[track_id].append({'left': left_swing, 'right': right_swing, 'frame': frame_num})
+            except Exception:
+                pass
+
+    def _detect_sudden_sprint(self, track_id: int, window: int = 5) -> bool:
+        """
+        Detect abrupt increases in velocity (sudden sprint/run) using velocity_history.
+
+        Returns True when the latest velocity exceeds median(baseline) * speed_change_threshold
+        and is above an absolute minimum velocity to avoid noise-triggering.
+        """
+        vh = self.velocity_history.get(track_id)
+        if not vh or len(vh) < 3:
+            return False
+
+        vals = np.array([entry['v'] for entry in list(vh)[-window:]], dtype=float)
+        if vals.size < 3:
+            return False
+
+        baseline = float(np.median(vals[:-1]))
+        current = float(vals[-1])
+        thr = float(self.thresholds.get('speed_change_threshold', 2.0))
+        abs_min = float(self.cfg.get('min_sprint_velocity_px', 8.0))
+
+        if baseline < 1e-3:
+            return current > max(abs_min, thr)
+
+        if current > max(abs_min, baseline * thr):
+            return True
+        return False
+
+    def map_label_to_legacy(self, label: str) -> str:
+        """
+        Map new detailed labels to legacy (generic) labels for backward compatibility.
+
+        Example mappings:
+          'suspicious_crouching' -> 'suspicious'
+          'suspicious_multiple_factors' -> 'suspicious'
+        """
+        mapping = {
+            'suspicious_crouching': 'suspicious',
+            'suspicious_face_concealment': 'suspicious',
+            'suspicious_hands_hidden': 'suspicious',
+            'suspicious_multiple_factors': 'suspicious',
+            'suspicious_crouching_multiple': 'suspicious'
+        }
+        return mapping.get(label, label)
     
     def _compute_pairwise_distances(self, positions: np.ndarray) -> np.ndarray:
         """Compute distances between all pairs of positions."""
