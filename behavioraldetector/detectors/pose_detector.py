@@ -80,6 +80,11 @@ class PoseAnalysisDetector(BaseDetector):
                 'frame_num': self.current_frame
             }
             self.pose_history[tid].append(entry)
+            # Update analyzer's per-track histories (temporal features)
+            try:
+                self.gait_analyzer.update_track_history(tid, k, bbox=bbox, frame_num=self.current_frame)
+            except Exception:
+                pass
             valid_tracks[tid] = obj
         
         # 1. INDIVIDUAL GAIT ANALYSIS
@@ -145,27 +150,42 @@ class PoseAnalysisDetector(BaseDetector):
             if pose_res.get('threat_level', 0) > self.pose_threat_threshold:
                 pose_type = pose_res.get('pose_type', 'suspicious')
                 indicators = pose_res.get('indicators', [])
-                
-                # Map pose types to event types
+                # Map pose types to event types (use analyzer for legacy mapping when available)
+                mapped_label = pose_type
+                try:
+                    # Use the analyzer instance attached to this detector (self)
+                    analyzer = getattr(self, 'gait_analyzer', None)
+                    if analyzer is not None and hasattr(analyzer, 'map_label_to_legacy'):
+                        mapped_label = analyzer.map_label_to_legacy(pose_type)
+                except Exception:
+                    mapped_label = pose_type
+
                 event_type_map = {
                     'threatening': 'aggressive_behavior',
                     'highly_suspicious': 'suspicious_behavior',
                     'emergency': 'person_in_distress',
                     'suspicious': 'suspicious_behavior'
                 }
-                
-                event_type = event_type_map.get(pose_type, 'suspicious_behavior')
-                
+
+                event_type = event_type_map.get(mapped_label, 'suspicious_behavior')
+
+                # Compute optional severity: if analyzer exposes a sprint/baseline ratio in metadata, use it
+                severity = pose_res.get('threat_level', 0.0)
+                # If the analyzer supported velocity-based severity, override confidence accordingly
+                # (Gait analyzer _detect_sudden_sprint may be used elsewhere to append 'sudden_sprint')
+
                 events.append(DetectionEvent(
                     event_type=event_type,
-                    confidence=pose_res.get('threat_level', 0.0),
+                    confidence=float(severity),
                     track_ids=[tid],
                     description=f"{pose_type.replace('_', ' ').title()}: {', '.join(indicators)}",
                     timestamp=time.time(),
                     metadata={
                         'pose_type': pose_type,
                         'indicators': indicators,
-                        'frame_num': self.current_frame
+                        'frame_num': self.current_frame,
+                        # include severity for downstream consumers
+                        'severity': float(severity)
                     }
                 ))
                 try:
@@ -268,3 +288,32 @@ class PoseAnalysisDetector(BaseDetector):
             ),
             'active_cooldowns': len(self.last_alert_time)
         }
+
+    def _get_behavior_metric_info(self, behavior: str, metrics: Dict[str, Any]):
+        """
+        Return a tuple (metric_key, metric_value) that best explains the given behavior
+        using the provided gait metrics. If no matching metric is available, returns
+        (None, None).
+        """
+        # Mapping from behavior -> metric key used in gait metrics
+        mapping = {
+            'stop_start': 'stop_start_score',
+            'erratic_path': 'path_deviation',
+            'wide_legged': 'leg_spread',
+            'hesitant': 'hesitation_score',
+            'sneak_gait': 'crouch_score',
+            'asymmetric_stride': 'asymmetry',
+            'loop_gait': 'loop_detected'
+        }
+
+        key = mapping.get(behavior)
+        if key is None:
+            return (None, None)
+
+        # Safely extract value
+        try:
+            val = metrics.get(key)
+        except Exception:
+            val = None
+
+        return (key, val)

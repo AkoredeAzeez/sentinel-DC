@@ -27,3 +27,10 @@ pose:
   stride_analysis_window: 30
   gait_anomaly_threshold: 0.7
   stance_anomaly_threshold: 0.6
+  # History and sprint detection defaults
+  history_length: 90
+  min_sprint_velocity_px: 8.0
+  speed_change_threshold: 2.0
+  min_gait_frames: 15
+  alert_cooldown: 2.0
+  debug_history: false

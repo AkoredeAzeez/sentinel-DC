@@ -255,18 +255,36 @@ class BehaviorManager:
             # Unknown format - ignore
             return
 
-        # Build a cooldown key: prefer (event_type, track_ids) for specificity
+        # Build a canonical key: prefer (event_type, sorted track_ids) for specificity
         if track_ids:
             try:
-                key = (event_type or 'generic', tuple(sorted(int(t) for t in track_ids)))
+                canonical_key = (event_type or 'generic', tuple(sorted(int(t) for t in track_ids)))
             except Exception:
-                key = (event_type or 'generic', tuple(track_ids))
+                canonical_key = (event_type or 'generic', tuple(track_ids))
         else:
             # Fallback to message-level key
-            key = ('msg', msg)
+            canonical_key = ('msg', msg)
+
+        # If there is already an active alert with the same canonical key, don't add duplicate
+        for a in self.active_alerts:
+            a_track_ids = a.get('track_ids', [])
+            a_type = a.get('type')
+            if a_track_ids:
+                try:
+                    a_key = (a_type or 'generic', tuple(sorted(int(t) for t in a_track_ids)))
+                except Exception:
+                    a_key = (a_type or 'generic', tuple(a_track_ids))
+            else:
+                a_key = ('msg', a.get('msg'))
+
+            if a_key == canonical_key:
+                # Update timestamp so cooldown is respected and don't re-add
+                now = time.time()
+                self._last_alert_ts[canonical_key] = now
+                return False
 
         now = time.time()
-        last = self._last_alert_ts.get(key)
+        last = self._last_alert_ts.get(canonical_key)
         if last is not None and (now - last) < self.alert_cooldown_seconds:
             # Too soon to re-emit same alert
             return False
@@ -275,7 +293,7 @@ class BehaviorManager:
         for a in self.active_alerts:
             if a.get('msg') == msg:
                 # Update timestamp so cooldown is respected and don't re-add
-                self._last_alert_ts[key] = now
+                self._last_alert_ts[canonical_key] = now
                 return False
 
         # Add the alert and record timestamp
@@ -285,7 +303,7 @@ class BehaviorManager:
             'first_frame': getattr(self, 'timer').frame if hasattr(self, 'timer') else 0,
             'type': event_type
         })
-        self._last_alert_ts[key] = now
+        self._last_alert_ts[canonical_key] = now
         return True
     
     def filter_active_alerts(self, current_ids: Iterable[int]):

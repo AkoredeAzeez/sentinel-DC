@@ -512,19 +512,155 @@ class AdvancedGaitAnalyzer:
         """Classify overall pose category."""
         if not indicators:
             return 'neutral'
-        
+
+        # High-priority single indicators
         if 'arms_raised' in indicators or 'aggressive_stance' in indicators:
             return 'threatening'
         if 'face_concealed' in indicators and 'hands_hidden' in indicators:
             return 'highly_suspicious'
         if 'distress' in indicators:
             return 'emergency'
-        if 'crouching' in indicators:
-            return 'suspicious'
+
+        # Multi-indicator cases are more actionable when described explicitly
         if len(indicators) >= 2:
-            return 'suspicious'
-        
+            # If crouching + other indicators, emphasize crouching combination
+            if 'crouching' in indicators:
+                return 'suspicious_crouching_multiple'
+            return 'suspicious_multiple_factors'
+
+        # Single-indicator cases (preserve crouching as a distinct alert)
+        single = indicators[0]
+        if single == 'crouching':
+            return 'suspicious_crouching'
+        if single == 'face_concealed':
+            return 'suspicious_face_concealment'
+        if single == 'hands_hidden':
+            return 'suspicious_hands_hidden'
+
+        # Default fallback
         return 'neutral'
+
+    # ----------------- Temporal history utilities -----------------
+    def update_track_history(self, track_id: int, keypoints: Optional[np.ndarray], bbox: Optional[Tuple[float, float, float, float]] = None, frame_num: Optional[int] = None):
+        """
+        Populate per-track history deques for temporal analysis.
+
+        Stores:
+          - position_history[track_id]: deque of {'pos': np.array([x,y]), 'frame': frame}
+          - velocity_history[track_id]: deque of {'v': float, 'frame': frame}
+          - ankle_history[track_id]: deque of {'left': np.array, 'right': np.array, 'frame': frame}
+          - arm_swing_history[track_id]: deque of {'left': np.array, 'right': np.array, 'frame': frame}
+        """
+        # lazy-init if removed earlier
+        if not hasattr(self, 'position_history'):
+            history_len = self.cfg.get('history_length', 90)
+            self.position_history = defaultdict(lambda: deque(maxlen=history_len))
+            self.velocity_history = defaultdict(lambda: deque(maxlen=history_len))
+            self.ankle_history = defaultdict(lambda: deque(maxlen=history_len))
+            self.arm_swing_history = defaultdict(lambda: deque(maxlen=history_len))
+
+        pos = None
+        # Try robust hip center from keypoints
+        if keypoints is not None and getattr(keypoints, 'shape', None) and keypoints.shape[0] == 17:
+            try:
+                hip_l = keypoints[11]
+                hip_r = keypoints[12]
+                if (hip_l[2] + hip_r[2]) / 2.0 > self.thresholds.get('min_keypoint_confidence', 0.3):
+                    pos = (hip_l[:2] + hip_r[:2]) / 2.0
+            except Exception:
+                pos = None
+
+        # Fallback to bbox center
+        if pos is None and bbox is not None:
+            x, y, w, h = bbox
+            pos = np.array([x + w / 2.0, y + h / 2.0], dtype=float)
+
+        if pos is not None:
+            entry = {'pos': np.array(pos, dtype=float), 'frame': frame_num}
+            self.position_history[track_id].append(entry)
+
+            # compute velocity using last two positions
+            hist = self.position_history[track_id]
+            if len(hist) >= 2:
+                p_prev = hist[-2]['pos']
+                p_curr = hist[-1]['pos']
+                dt = 1.0
+                if hist[-1].get('frame') is not None and hist[-2].get('frame') is not None:
+                    dt = max(1e-3, hist[-1]['frame'] - hist[-2]['frame'])
+                v = float(np.linalg.norm(p_curr - p_prev) / dt)
+                self.velocity_history[track_id].append({'v': v, 'frame': frame_num})
+            else:
+                self.velocity_history[track_id].append({'v': 0.0, 'frame': frame_num})
+            # Optional debug logging
+            try:
+                if self.cfg.get('debug_history', False):
+                    print(f"[AdvancedGaitAnalyzer] update_track_history: tid={track_id} pos={pos} frame={frame_num}")
+            except Exception:
+                pass
+
+        # ankles and arm swing
+        if keypoints is not None and getattr(keypoints, 'shape', None) and keypoints.shape[0] == 17:
+            try:
+                left_ankle = keypoints[15][:2].astype(float)
+                right_ankle = keypoints[16][:2].astype(float)
+                self.ankle_history[track_id].append({'left': left_ankle, 'right': right_ankle, 'frame': frame_num})
+            except Exception:
+                pass
+
+            try:
+                left_wrist = keypoints[9][:2].astype(float)
+                right_wrist = keypoints[10][:2].astype(float)
+                left_shoulder = keypoints[5][:2].astype(float)
+                right_shoulder = keypoints[6][:2].astype(float)
+                left_swing = left_wrist - left_shoulder
+                right_swing = right_wrist - right_shoulder
+                self.arm_swing_history[track_id].append({'left': left_swing, 'right': right_swing, 'frame': frame_num})
+            except Exception:
+                pass
+
+    def _detect_sudden_sprint(self, track_id: int, window: int = 5) -> bool:
+        """
+        Detect abrupt increases in velocity (sudden sprint/run) using velocity_history.
+
+        Returns True when the latest velocity exceeds median(baseline) * speed_change_threshold
+        and is above an absolute minimum velocity to avoid noise-triggering.
+        """
+        vh = self.velocity_history.get(track_id)
+        if not vh or len(vh) < 3:
+            return False
+
+        vals = np.array([entry['v'] for entry in list(vh)[-window:]], dtype=float)
+        if vals.size < 3:
+            return False
+
+        baseline = float(np.median(vals[:-1]))
+        current = float(vals[-1])
+        thr = float(self.thresholds.get('speed_change_threshold', 2.0))
+        abs_min = float(self.cfg.get('min_sprint_velocity_px', 8.0))
+
+        if baseline < 1e-3:
+            return current > max(abs_min, thr)
+
+        if current > max(abs_min, baseline * thr):
+            return True
+        return False
+
+    def map_label_to_legacy(self, label: str) -> str:
+        """
+        Map new detailed labels to legacy (generic) labels for backward compatibility.
+
+        Example mappings:
+          'suspicious_crouching' -> 'suspicious'
+          'suspicious_multiple_factors' -> 'suspicious'
+        """
+        mapping = {
+            'suspicious_crouching': 'suspicious',
+            'suspicious_face_concealment': 'suspicious',
+            'suspicious_hands_hidden': 'suspicious',
+            'suspicious_multiple_factors': 'suspicious',
+            'suspicious_crouching_multiple': 'suspicious'
+        }
+        return mapping.get(label, label)
     
     def _compute_pairwise_distances(self, positions: np.ndarray) -> np.ndarray:
         """Compute distances between all pairs of positions."""
