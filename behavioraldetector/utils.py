@@ -113,26 +113,6 @@ def generate_alert_message(e, track_ids):
             details.append(f"gait={gait_type}")
         if behaviors:
             details.append(f"behaviors={_fmt_list(behaviors)}")
-        # Include top explanations (behavior/metric/value) for terminal logs
-        explanations = e.get('explanations') or e.get('indicator_metrics') or []
-        if explanations:
-            # Format explanations as b(metric)=value or indicator=value
-            expl_strs = []
-            for item in explanations:
-                try:
-                    if isinstance(item, (list, tuple)) and len(item) == 3:
-                        b, metric, val = item
-                        expl_strs.append(f"{b}({metric})={float(val):.2f}" if val is not None else f"{b}({metric})=None")
-                    elif isinstance(item, (list, tuple)) and len(item) == 2:
-                        metric, val = item
-                        expl_strs.append(f"{metric}={float(val):.2f}" if val is not None else f"{metric}=None")
-                    elif isinstance(item, dict):
-                        for k, v in item.items():
-                            expl_strs.append(f"{k}={float(v):.2f}" if v is not None else f"{k}=None")
-                except Exception:
-                    expl_strs.append(str(item))
-            if expl_strs:
-                details.append(f"evidence={_fmt_list(expl_strs, limit=5)}")
         if severity:
             details.append(f"score={float(severity):.2f}")
         msg = base + (": " + ", ".join(details) if details else "")
