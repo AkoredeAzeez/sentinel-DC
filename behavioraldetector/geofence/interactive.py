@@ -32,6 +32,18 @@ class InteractiveGeofenceCreator:
             return any(re.match(pattern, source) for pattern in live_patterns)
         return False
 
+    def _highgui_available(self) -> bool:
+        """Check if OpenCV highgui (namedWindow, imshow) is available.
+        Try to create and destroy a temporary window; if it raises, assume headless.
+        """
+        try:
+            # Try create/destroy a temporary window
+            cv2.namedWindow(self.window_name)
+            cv2.destroyWindow(self.window_name)
+            return True
+        except Exception:
+            return False
+
     def mouse_callback(self, event, x, y, flags, param):
         """Handle mouse events for drawing points"""
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -115,6 +127,12 @@ class InteractiveGeofenceCreator:
         print("- Press ESC to cancel")
         print("=======================\n")
         
+        # If GUI isn't available (headless), bail out gracefully
+        if not self._highgui_available():
+            print("Interactive geofence disabled: OpenCV GUI (highgui) not available in this environment.")
+            print("Use a preconfigured geofence file or run on a machine with GUI support.")
+            return None
+
         # For live sources, we need to continuously capture frames
         cap = cv2.VideoCapture(self.source)
         if not cap.isOpened():
@@ -184,6 +202,12 @@ class InteractiveGeofenceCreator:
         if frame.shape[1] != self.frame_width or frame.shape[0] != self.frame_height:
             frame = cv2.resize(frame, (self.frame_width, self.frame_height))
         
+        # If GUI isn't available (headless), bail out gracefully
+        if not self._highgui_available():
+            print("Interactive geofence disabled: OpenCV GUI (highgui) not available in this environment.")
+            print("Use a preconfigured geofence file or run on a machine with GUI support.")
+            return None
+
         # Set up the window and mouse callback
         cv2.namedWindow(self.window_name)
         cv2.setMouseCallback(self.window_name, self.mouse_callback)
@@ -215,9 +239,15 @@ class InteractiveGeofenceCreator:
 
     def create_geofence(self) -> Optional[List[Tuple[int, int]]]:
         """Interactive geofence creation using mouse clicks"""
+        # Quick guard: if highgui not available, do not attempt interactive creation
+        if not self._highgui_available():
+            print("Interactive geofence disabled: OpenCV GUI not available in this environment.")
+            return None
+
         if self._is_live_source(self.source):
             return self._create_geofence_for_live()
-        else: return self._create_geofence_for_video()
+        else:
+            return self._create_geofence_for_video()
 
 class InteractivePolygonGeofence(Geofence):
     """Polygon geofence that can be created interactively"""
