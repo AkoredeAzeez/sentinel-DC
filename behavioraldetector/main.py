@@ -4,6 +4,8 @@ from behavior_manager import BehaviorManager
 from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
 from utils import load_config, generate_alert_message, ask_for_doors, ask_for_security_level
+from object.objects import PROHIBITED_OBJECTS, map_coco_to_prohibited
+import yaml
 import os
 import time
 import threading
@@ -47,6 +49,61 @@ def create_geofence_points(video_source, frame_width, frame_height):
     else:
         print("Geofence creation failed or was cancelled")
         return None
+
+
+def create_exclusion_zone_flow(video_source, frame_width, frame_height):
+    """Interactive flow to create an exclusion zone and select prohibited items to ignore inside it.
+
+    Returns:
+        dict with keys 'points' and 'items' or None if cancelled/failed
+    """
+    print("\n--- Create exclusion zone to ignore item(s) inside a region ---")
+    print(f"Video frame dimensions: {frame_width}x{frame_height}")
+
+    geofence = InteractivePolygonGeofence(video_source, frame_width, frame_height)
+    # Use the interactive creation routine (returns True/False and populates geofence.points)
+    if not geofence.create_interactively():
+        print("Exclusion zone creation cancelled or not available.")
+        return None
+
+    points = geofence.points
+    if not points or len(points) < 3:
+        print("Exclusion zone creation produced invalid polygon (need >=3 points).")
+        return None
+
+    # Present prohibited items for selection
+    print("\nSelect one or more items to exclude inside this zone:")
+    for i, item in enumerate(PROHIBITED_OBJECTS, start=1):
+        print(f"  {i}. {item}")
+
+    print("Enter comma-separated numbers (e.g. 1,5,7) or 'all' to select all. Press Enter to cancel.")
+    sel = input("Selection: ").strip().lower()
+    if not sel:
+        print("No selection made; cancelling exclusion zone.")
+        return None
+
+    selected_items = []
+    if sel == 'all':
+        selected_items = PROHIBITED_OBJECTS.copy()
+    else:
+        parts = [p.strip() for p in sel.split(',') if p.strip()]
+        for p in parts:
+            if not p.isdigit():
+                print(f"Ignoring invalid selection: {p}")
+                continue
+            idx = int(p) - 1
+            if 0 <= idx < len(PROHIBITED_OBJECTS):
+                selected_items.append(PROHIBITED_OBJECTS[idx])
+            else:
+                print(f"Index out of range: {p}")
+
+    if not selected_items:
+        print("No valid items selected; cancelling exclusion zone.")
+        return None
+
+    print(f"Exclusion zone created with {len(points)} points; items excluded: {selected_items}")
+    return {'points': points, 'items': selected_items}
+
 
 def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_width, frame_height, security_mode):
     """
@@ -109,8 +166,11 @@ def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_widt
     
     return bm
 
+
 def main():
     cfg = load_config()
+    # detection classes: None => detect all classes; list => pass to YOLO.classes
+    detect_classes = cfg.get('detect_classes', [0])
     
     # Ask user about doors and security level
     has_doors = ask_for_doors()
@@ -151,6 +211,36 @@ def main():
                 cap.release()
                 return
     
+    # Ask whether user wants to create an exclusion zone for specific prohibited items
+    exclusion_data = None
+    resp = input("Do you want to exclude specific prohibited item(s) inside a custom zone? (y/n): ").strip().lower()
+    if resp in ['y', 'yes']:
+        exclusion_data = create_exclusion_zone_flow(cfg['input'], frame_width, frame_height)
+        if exclusion_data is None:
+            print("No exclusion zone configured. Proceeding without exclusions.")
+    elif resp in ['n', 'no']:
+        # User chose not to exclude items by zone — change config to detect more than just humans
+        try:
+            cfg_path = 'config.yaml'
+            print("User chose not to exclude items; updating config.yaml to detect all classes (not just humans).")
+            cfg['detect_classes'] = None
+            with open(cfg_path, 'w') as f:
+                yaml.safe_dump(cfg, f)
+            # Update runtime variable so the tracking call doesn't restrict to persons
+            detect_classes = None
+            print("Updated config.yaml: detect_classes set to null (detect all classes).")
+        except Exception as e:
+            print(f"Could not update config.yaml: {e}")
+    
+    # Ask user about pose detection
+    enable_pose = False
+    pose_resp = input("\nDo you want to enable pose detection for behavior analysis? (y/n): ").strip().lower()
+    if pose_resp in ['y', 'yes']:
+        enable_pose = True
+        print("Pose detection enabled - will analyze human poses for suspicious behaviors")
+    else:
+        print("Pose detection disabled - will use movement and proximity analysis only")
+    
     # Initialize output video writer
     output_path = 'output_detected.mp4'
     fourcc = cv2.VideoWriter.fourcc(*'mp4v')
@@ -175,18 +265,35 @@ def main():
     bm = initialize_behavior_manager(behavior_cfg, fps, has_doors, geofence_points, 
                                    frame_width, frame_height, security_mode)
 
+    # Attach exclusion data to behavior manager for detectors to use later
+    if exclusion_data:
+        # store as list of exclusion zones
+        bm.exclusion_zones = [exclusion_data]
+        print(f"Attached exclusion zone to BehaviorManager: items={exclusion_data['items']}")
+        # Also set on tailgating detector if available for future filtering
+        try:
+            if hasattr(bm, 'tailgating_detector') and bm.tailgating_detector is not None:
+                bm.tailgating_detector.excluded_items = exclusion_data['items']
+                print(f"Set tailgating_detector.excluded_items = {exclusion_data['items']}")
+        except Exception:
+            pass
+
     # --- Pose pipeline setup (non-blocking worker) ---
-    enable_pose = cfg.get('pose', {}).get('enable', False)
     pose_queue = queue.Queue(maxsize=cfg.get('pose', {}).get('queue_max_size', 50))
     pose_results_map = {}
     pose_lock = threading.Lock()
     pose_stop_event = threading.Event()
     pose_worker = None
     if enable_pose:
-        pose_model_path = os.getenv('POSE_MODEL_PATH', cfg.get('pose', {}).get('model_path', 'yolo11n-pose.pt'))
-        pose_worker = PoseWorker(pose_model_path, pose_queue, pose_results_map, pose_lock, pose_stop_event, cfg.get('pose', {}))
-        pose_worker.start()
-        print(f"PoseWorker started with {pose_model_path}")
+        try:
+            pose_model_path = os.getenv('POSE_MODEL_PATH', cfg.get('pose', {}).get('model_path', 'yolo11n-pose.pt'))
+            pose_worker = PoseWorker(pose_model_path, pose_queue, pose_results_map, pose_lock, pose_stop_event, cfg.get('pose', {}))
+            pose_worker.start()
+            print(f"✓ PoseWorker started with {pose_model_path}")
+        except Exception as e:
+            print(f"⚠️  Warning: Could not start pose detection: {e}")
+            print("   Continuing without pose detection...")
+            enable_pose = False
     
     # Display initialization summary
     print(f"\n{'='*50}")
@@ -200,6 +307,8 @@ def main():
     print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
     if geofence_points:
         print(f"Geofence points: {len(geofence_points)} points")
+    print(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
+    print(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
     print(f"Output: {output_path}")
     
     # Show detector configuration summary
@@ -290,16 +399,19 @@ def main():
             
             # YOLO tracking - maintain original frame size
             try:
-                results = model.track(
-                    frame,
+                # Build track kwargs dynamically based on detect_classes
+                track_kwargs = dict(
                     imgsz=640,  # YOLO internal processing size
                     conf=0.25,  # Lower threshold to detect partially occluded people
                     iou=0.5,    # NMS IoU threshold for overlapping detections
-                    verbose=False, 
+                    verbose=False,
                     persist=True,
                     tracker="tracker_configs/botsort_stable_ids.yaml",
-                    classes=[0]
-                )[0]
+                )
+                if detect_classes is not None:
+                    track_kwargs['classes'] = detect_classes
+
+                results = model.track(frame, **track_kwargs)[0]
             except Exception as e:
                 print(f"YOLO tracking error on frame {frame_idx}: {e}")
                 processing_errors += 1
@@ -363,7 +475,47 @@ def main():
             
             track_id_stats['active_ids'] = current_frame_ids
             
-            # Run behavior analysis (now all detectors are unified)
+            # Pre-analyze: check exclusion zones for restricted objects and raise alerts
+            try:
+                exclusion_zones = getattr(bm, 'exclusion_zones', None)
+                if exclusion_zones and tracked:
+                    for obj in tracked:
+                        tlbr = obj.get('tlbr')
+                        if not tlbr:
+                            continue
+                        # compute center
+                        top, left, bottom, right = tlbr
+                        cx = int((left + right) / 2)
+                        cy = int((top + bottom) / 2)
+                        coco_idx = obj.get('cls')
+                        prohibited_name = map_coco_to_prohibited(coco_idx)
+                        if not prohibited_name:
+                            continue
+
+                        for zone_idx, ez in enumerate(exclusion_zones):
+                            pts = ez.get('points')
+                            items = ez.get('items', [])
+                            if not pts or prohibited_name not in items:
+                                continue
+                            # pointPolygonTest expects contour as Nx1x2 or Nx2; use numpy
+                            contour = np.array(pts, np.int32)
+                            try:
+                                inside = cv2.pointPolygonTest(contour, (cx, cy), False)
+                            except Exception:
+                                # fallback simple winding test if cv2 fails
+                                inside = -1
+                            if inside >= 0:
+                                # Found restricted object inside zone -> add active alert
+                                track_id = obj.get('track_id')
+                                msg = f"RESTRICTED OBJECT DETECTED: {prohibited_name} in defined zone"
+                                bm.add_active_alert((msg, [track_id] if track_id is not None else []), 'restricted_object')
+                                print(f"[FRAME {frame_idx}] [ALERT] {msg} - track:{track_id} zone:{zone_idx}")
+                                # don't double-alert for same object/zone this frame
+                                break
+            except Exception as e:
+                print(f"Exclusion zone check error on frame {frame_idx}: {e}")
+
+            # Run behavior analysis
             try:
                 # Attach pose keypoints from worker results before analysis
                 if enable_pose:
@@ -461,6 +613,30 @@ def main():
                         cv2.putText(frame, "DOOR ZONE", 
                                    (geofence_points[0][0], geofence_points[0][1] - 10),
                                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
+            
+            # Draw any configured exclusion zones (red, labeled)
+            try:
+                exclusion_zones = getattr(bm, 'exclusion_zones', None)
+                if exclusion_zones:
+                    for ez in exclusion_zones:
+                        pts = ez.get('points')
+                        items = ez.get('items')
+                        if pts and len(pts) >= 3:
+                            pts_arr = np.array(pts, np.int32)
+                            # semi-transparent fill
+                            overlay = frame.copy()
+                            cv2.fillPoly(overlay, [pts_arr.reshape((-1, 1, 2))], (0, 0, 255))
+                            cv2.addWeighted(overlay, 0.15, frame, 0.85, 0, frame)
+                            cv2.polylines(frame, [pts_arr], True, (0, 0, 255), 2)
+                            # label with first item's name (or 'EXCLUDE')
+                            label = 'EXCLUDE'
+                            if items:
+                                label = 'EXCLUDE: ' + (items[0] if len(items) == 1 else f"{len(items)} items")
+                            cx = int(np.mean([p[0] for p in pts]))
+                            cy = int(np.mean([p[1] for p in pts]))
+                            cv2.putText(frame, label, (cx - 40, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            except Exception as e:
+                print(f"Exclusion zone draw error: {e}")
             
             # Do not reset active alerts each frame - keep them persistent
             # bm.reset_active_alerts()
@@ -605,8 +781,8 @@ def main():
     
     finally:
         # Shutdown pose worker if running
-        pose_stop_event.set()
         if pose_worker is not None:
+            pose_stop_event.set()
             try:
                 pose_worker.stop()
             except Exception:
@@ -626,6 +802,8 @@ def main():
         print(f"Security mode: {security_mode}")
         print(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
         print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
+        print(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
+        print(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
         
         # Tracker ID Stability Report
         print(f"\n{'='*50}")
