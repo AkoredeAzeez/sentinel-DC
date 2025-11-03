@@ -1,36 +1,27 @@
-input: "./samples/tailgating.mp4"
-#input: "./samples/lop.mp4"
-#input: "./samples/test.mp4"
-#input: "./samples/car park.mp4"
-#input: "./samples/robbery-far.mp4"
-yolo_weights: "yolo11x.pt"
-frame_rate_override: 0
-
-# Set to a value less than 1.0 for high resolution videos
-# Does not affect model processing or output video
+debug_overlay: true
+detect_classes: null
 display_scale: 1.0
-debug_overlay: True
-
-# --- Pose estimation configuration (added) ---
+frame_rate_override: 0
+input: ./samples/tailgating.mp4
 pose:
-  enable: true
-  model_path: 'yolo11x-pose.pt'
+  alert_cooldown: 2.0
   confidence_threshold: 0.3
+  debug_history: false
+  draw_skeleton: true
+  enable: true
+  gait_anomaly_threshold: 0.7
+  history_length: 90
   iou_threshold: 0.45
+  keypoint_radius: 3
+  max_results_age_frames: 10.0
+  min_gait_frames: 15
+  min_keypoint_confidence: 0.3
+  min_sprint_velocity_px: 8.0
+  model_path: yolo11x-pose.pt
   queue_max_size: 50
   queue_timeout: 0.05
-  max_results_age_frames: 10.0
-  min_keypoint_confidence: 0.3
-  draw_skeleton: true
   skeleton_thickness: 2
-  keypoint_radius: 3
-  stride_analysis_window: 30
-  gait_anomaly_threshold: 0.7
-  stance_anomaly_threshold: 0.6
-  # History and sprint detection defaults
-  history_length: 90
-  min_sprint_velocity_px: 8.0
   speed_change_threshold: 2.0
-  min_gait_frames: 15
-  alert_cooldown: 2.0
-  debug_history: false
+  stance_anomaly_threshold: 0.6
+  stride_analysis_window: 30
+yolo_weights: yolo11x.pt

@@ -5,6 +5,7 @@ from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
 from utils import load_config, generate_alert_message, ask_for_doors, ask_for_security_level
 from object.objects import PROHIBITED_OBJECTS, map_coco_to_prohibited
+from behavior_fusion import FusionEngine
 import yaml
 import os
 import time
@@ -288,6 +289,9 @@ def main():
     bm = initialize_behavior_manager(behavior_cfg, fps, has_doors, geofence_points, 
                                    frame_width, frame_height, security_mode)
 
+    # Initialize fusion engine (Escalation Aggregator)
+    fusion = FusionEngine(cfg.get('fusion', {}))
+
     # Attach exclusion data to behavior manager for detectors to use later
     if exclusion_data:
         # store as list of exclusion zones
@@ -494,49 +498,7 @@ def main():
                                 # queue full or invalid crop - skip
                                 pass
 
-                    # If a secondary detector is available, run it on this frame to find prohibited objects
-                    try:
-                        if secondary_model is not None:
-                            sec_results = secondary_model.predict(frame, imgsz=640, conf=0.25)[0]
-                            if getattr(sec_results, 'boxes', None) is not None:
-                                for sbox in sec_results.boxes:
-                                    sx1, sy1, sx2, sy2 = sbox.xyxy[0].tolist()
-                                    scls = int(sbox.cls[0])
-                                    sname = secondary_name_map.get(scls, None)
-                                    if not sname:
-                                        continue
-                                    # match against prohibited items list by substring
-                                    matched = None
-                                    for pname in PROHIBITED_OBJECTS:
-                                        if pname.lower() in sname or sname in pname.lower():
-                                            matched = pname
-                                            break
-                                    if not matched:
-                                        continue
-                                    scx = int((sx1 + sx2) / 2.0)
-                                    scy = int((sy1 + sy2) / 2.0)
-                                    # Check zones
-                                    if getattr(bm, 'exclusion_zones', None):
-                                        for zi, ez in enumerate(bm.exclusion_zones):
-                                            pts = ez.get('points')
-                                            items = ez.get('items', [])
-                                            if not pts:
-                                                continue
-                                            # if zone specifies items, ensure matched is in that list
-                                            if items and matched not in items:
-                                                continue
-                                            contour = np.array(pts, np.int32)
-                                            try:
-                                                inside = cv2.pointPolygonTest(contour, (scx, scy), False)
-                                            except Exception:
-                                                inside = -1
-                                            if inside >= 0:
-                                                msg = f"RESTRICTED OBJECT DETECTED (secondary): {matched} in defined zone"
-                                                bm.add_active_alert((msg, []), 'restricted_object')
-                                                print(f"[FRAME {frame_idx}] [RESTRICTED-secondary] {msg} zone:{zi}")
-                                                break
-                    except Exception:
-                        pass
+                    # (secondary detection handled once per frame below)
             
             # Update active IDs and detect potential ID switches
             disappeared_ids = track_id_stats['active_ids'] - current_frame_ids
@@ -547,6 +509,88 @@ def main():
                     track_id_stats['id_switches'] += min(len(new_ids), len(disappeared_ids))
             
             track_id_stats['active_ids'] = current_frame_ids
+
+            # --- Run secondary detector once per frame and associate detections to primary tracks ---
+            def _iou(boxA, boxB):
+                # boxes are (x1,y1,x2,y2)
+                xA = max(boxA[0], boxB[0])
+                yA = max(boxA[1], boxB[1])
+                xB = min(boxA[2], boxB[2])
+                yB = min(boxA[3], boxB[3])
+                interW = max(0, xB - xA)
+                interH = max(0, yB - yA)
+                interArea = interW * interH
+                boxAArea = max(0, (boxA[2] - boxA[0])) * max(0, (boxA[3] - boxA[1]))
+                boxBArea = max(0, (boxB[2] - boxB[0])) * max(0, (boxB[3] - boxB[1]))
+                denom = float(boxAArea + boxBArea - interArea) if (boxAArea + boxBArea - interArea) > 0 else 1.0
+                return interArea / denom
+
+            if secondary_model is not None:
+                try:
+                    sec_results = secondary_model.predict(frame, imgsz=640, conf=0.25)[0]
+                    if getattr(sec_results, 'boxes', None) is not None:
+                        for sbox in sec_results.boxes:
+                            sx1, sy1, sx2, sy2 = sbox.xyxy[0].tolist()
+                            scls = int(sbox.cls[0])
+                            sname = secondary_name_map.get(scls, '')
+                            # match against prohibited items list by substring
+                            matched = None
+                            for pname in PROHIBITED_OBJECTS:
+                                if pname.lower() in sname or sname in pname.lower():
+                                    matched = pname
+                                    break
+                            if not matched:
+                                continue
+                            scx = int((sx1 + sx2) / 2.0)
+                            scy = int((sy1 + sy2) / 2.0)
+
+                            # Attempt to attach to best matching primary track via IoU
+                            matched_tid = None
+                            best_iou = 0.0
+                            for obj in tracked:
+                                # tracked tlbr = [y1,x1,y2,x2]
+                                ty1, tx1, ty2, tx2 = obj['tlbr']
+                                tbox = (int(tx1), int(ty1), int(tx2), int(ty2))
+                                sbox_xy = (int(sx1), int(sy1), int(sx2), int(sy2))
+                                iou = _iou(sbox_xy, tbox)
+                                if iou > best_iou:
+                                    best_iou = iou
+                                    matched_tid = obj['track_id']
+
+                            # If IoU is low, fallback to center-in-track-box
+                            if best_iou < 0.2:
+                                for obj in tracked:
+                                    ty1, tx1, ty2, tx2 = obj['tlbr']
+                                    if int(tx1) <= scx <= int(tx2) and int(ty1) <= scy <= int(ty2):
+                                        matched_tid = obj['track_id']
+                                        break
+
+                            # Check zones
+                            if getattr(bm, 'exclusion_zones', None):
+                                for zi, ez in enumerate(bm.exclusion_zones):
+                                    pts = ez.get('points')
+                                    items = ez.get('items', [])
+                                    if not pts:
+                                        continue
+                                    # if zone specifies items, ensure matched is in that list
+                                    if items and matched not in items:
+                                        continue
+                                    contour = np.array(pts, np.int32)
+                                    try:
+                                        inside = cv2.pointPolygonTest(contour, (scx, scy), False)
+                                    except Exception:
+                                        inside = -1
+                                    if inside >= 0:
+                                        msg = f"RESTRICTED OBJECT DETECTED (secondary): {matched} in defined zone"
+                                        track_list = [matched_tid] if matched_tid is not None else []
+                                        bm.add_active_alert((msg, track_list), 'restricted_object')
+                                        if track_list:
+                                            print(f"[FRAME {frame_idx}] [RESTRICTED-secondary] {msg} zone:{zi} track:{matched_tid} iou:{best_iou:.2f}")
+                                        else:
+                                            print(f"[FRAME {frame_idx}] [RESTRICTED-secondary] {msg} zone:{zi} (no track_match) iou:{best_iou:.2f}")
+                                        break
+                except Exception:
+                    pass
             
             # Pre-analyze: check exclusion zones for restricted objects and raise alerts
             try:
@@ -622,6 +666,25 @@ def main():
                                         pass
 
                 events = bm.analyze(tracked) if tracked else []
+
+                # Pass detector events into the Fusion Engine (Escalation Aggregator)
+                try:
+                    fusion_alerts = fusion.ingest_events(events, tracked, frame_idx)
+                    for fa in fusion_alerts:
+                        track_ids = fa.get('track_ids', [])
+                        label = fa.get('label')
+                        score = fa.get('risk_score')
+                        # Compose concise message and add active alert
+                        msg = f"PRIMUS ALERT: {label} (score={score:.2f})"
+                        if track_ids:
+                            added = bm.add_active_alert((msg, track_ids), 'prius_risk')
+                        else:
+                            added = bm.add_active_alert((msg, []), 'prius_risk')
+                        if added:
+                            print(f"[FRAME {frame_idx}] [PRIMUS] {msg} tracks={track_ids}")
+                except Exception as e:
+                    # Fusion engine should not stop the pipeline
+                    print(f"Fusion engine error: {e}")
 
                 # DEBUG: Check if pose events are being generated
                 pose_events = [e for e in events if e.get('type') in [
