@@ -35,6 +35,7 @@ dist/
 
 # Model weights (YOLO, DeepSORT, etc.)
 *.pt
+!*dako.pt
 *.pth
 *.onnx
 *.engine
