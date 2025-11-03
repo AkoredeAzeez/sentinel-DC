@@ -11,9 +11,7 @@ import time
 import threading
 import queue
 
-# Optional pose pipeline
-from pose_pipeline.pose_worker import PoseWorker
-from pose_pipeline.pose_utils import transform_keypoints, draw_skeleton
+# Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
 
 
 def create_geofence_points(video_source, frame_width, frame_height):
@@ -253,6 +251,31 @@ def main():
     
     # Initialize YOLO model
     model = YOLO(cfg['yolo_weights'])
+    # Optionally load a secondary detector (dako.pt) when full object detection is requested
+    secondary_model = None
+    secondary_name_map = {}
+    try:
+        need_secondary = (detect_classes is None) or (exclusion_data is not None)
+    except NameError:
+        need_secondary = (detect_classes is None)
+
+    if need_secondary:
+        dako_path = cfg.get('dako_weights', 'dako.pt')
+        if os.path.exists(dako_path):
+            try:
+                secondary_model = YOLO(dako_path)
+                # build name map
+                try:
+                    for k, v in secondary_model.names.items():
+                        secondary_name_map[int(k)] = v.lower()
+                except Exception:
+                    secondary_name_map = {}
+                print(f"Loaded secondary detector: {dako_path}")
+            except Exception as e:
+                print(f"Warning: failed to load secondary detector {dako_path}: {e}")
+                secondary_model = None
+        else:
+            print(f"Secondary detector weights not found at {dako_path}; skipping")
     
     # Ensure behavior config receives top-level pose settings so detectors can read them
     try:
@@ -279,13 +302,19 @@ def main():
             pass
 
     # --- Pose pipeline setup (non-blocking worker) ---
-    pose_queue = queue.Queue(maxsize=cfg.get('pose', {}).get('queue_max_size', 50))
-    pose_results_map = {}
-    pose_lock = threading.Lock()
-    pose_stop_event = threading.Event()
     pose_worker = None
+    # Only create and start pose worker if user explicitly enabled pose detection
     if enable_pose:
         try:
+            # Lazy import to avoid loading pose dependencies when not needed
+            from pose_pipeline.pose_worker import PoseWorker
+            from pose_pipeline.pose_utils import transform_keypoints, draw_skeleton
+
+            pose_queue = queue.Queue(maxsize=cfg.get('pose', {}).get('queue_max_size', 50))
+            pose_results_map = {}
+            pose_lock = threading.Lock()
+            pose_stop_event = threading.Event()
+
             pose_model_path = os.getenv('POSE_MODEL_PATH', cfg.get('pose', {}).get('model_path', 'yolo11n-pose.pt'))
             pose_worker = PoseWorker(pose_model_path, pose_queue, pose_results_map, pose_lock, pose_stop_event, cfg.get('pose', {}))
             pose_worker.start()
@@ -464,6 +493,50 @@ def main():
                             except Exception:
                                 # queue full or invalid crop - skip
                                 pass
+
+                    # If a secondary detector is available, run it on this frame to find prohibited objects
+                    try:
+                        if secondary_model is not None:
+                            sec_results = secondary_model.predict(frame, imgsz=640, conf=0.25)[0]
+                            if getattr(sec_results, 'boxes', None) is not None:
+                                for sbox in sec_results.boxes:
+                                    sx1, sy1, sx2, sy2 = sbox.xyxy[0].tolist()
+                                    scls = int(sbox.cls[0])
+                                    sname = secondary_name_map.get(scls, None)
+                                    if not sname:
+                                        continue
+                                    # match against prohibited items list by substring
+                                    matched = None
+                                    for pname in PROHIBITED_OBJECTS:
+                                        if pname.lower() in sname or sname in pname.lower():
+                                            matched = pname
+                                            break
+                                    if not matched:
+                                        continue
+                                    scx = int((sx1 + sx2) / 2.0)
+                                    scy = int((sy1 + sy2) / 2.0)
+                                    # Check zones
+                                    if getattr(bm, 'exclusion_zones', None):
+                                        for zi, ez in enumerate(bm.exclusion_zones):
+                                            pts = ez.get('points')
+                                            items = ez.get('items', [])
+                                            if not pts:
+                                                continue
+                                            # if zone specifies items, ensure matched is in that list
+                                            if items and matched not in items:
+                                                continue
+                                            contour = np.array(pts, np.int32)
+                                            try:
+                                                inside = cv2.pointPolygonTest(contour, (scx, scy), False)
+                                            except Exception:
+                                                inside = -1
+                                            if inside >= 0:
+                                                msg = f"RESTRICTED OBJECT DETECTED (secondary): {matched} in defined zone"
+                                                bm.add_active_alert((msg, []), 'restricted_object')
+                                                print(f"[FRAME {frame_idx}] [RESTRICTED-secondary] {msg} zone:{zi}")
+                                                break
+                    except Exception:
+                        pass
             
             # Update active IDs and detect potential ID switches
             disappeared_ids = track_id_stats['active_ids'] - current_frame_ids
