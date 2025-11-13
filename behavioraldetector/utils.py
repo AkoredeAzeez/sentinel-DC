@@ -1,10 +1,13 @@
 import json, yaml
+import logging
 from pathlib import Path
 from behavior_manager import load_behavior_cfg
 
 
 LOG_DIR = Path("logs")
 LOG_DIR.mkdir(exist_ok=True)
+
+logger = logging.getLogger(__name__)
 
 
 def dump_event(event, fname="logs/events.json"):
@@ -48,8 +51,8 @@ def ask_for_security_level():
             try:
                 return mode, load_behavior_cfg(config_name)
             except Exception as e:
-                print(f"Error loading {mode} config: {e}")
-                print(f"Please ensure {config_name}_config.yaml exists in the current directory.")
+                logger.error(f"Error loading {mode} config: {e}")
+                logger.error(f"Please ensure {config_name}_config.yaml exists in the current directory.")
                 return None, None
         else:
             print("Please enter 1, 2, or 3.")
