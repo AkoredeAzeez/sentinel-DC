@@ -330,37 +330,37 @@ def main():
             pose_model_path = os.getenv('POSE_MODEL_PATH', cfg.get('pose', {}).get('model_path', 'yolo11n-pose.pt'))
             pose_worker = PoseWorker(pose_model_path, pose_queue, pose_results_map, pose_lock, pose_stop_event, cfg.get('pose', {}))
             pose_worker.start()
-            print(f"✓ PoseWorker started with {pose_model_path}")
+            logger.info(f"PoseWorker started with {pose_model_path}")
         except Exception as e:
-            print(f"⚠️  Warning: Could not start pose detection: {e}")
-            print("   Continuing without pose detection...")
+            logger.warning(f"Could not start pose detection: {e}")
+            logger.warning("Continuing without pose detection...")
             enable_pose = False
     
     # Display initialization summary
-    print(f"\n{'='*50}")
-    print("INITIALIZATION SUMMARY")
-    print(f"{'='*50}")
-    print(f"Video source: {cfg['input']}")
-    print(f"Frame dimensions: {frame_width}x{frame_height}")
-    print(f"FPS: {fps:.2f}")
-    print(f"Security mode: {security_mode}")
-    print(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
-    print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
+    logger.info("=" * 50)
+    logger.info("INITIALIZATION SUMMARY")
+    logger.info("=" * 50)
+    logger.info(f"Video source: {cfg['input']}")
+    logger.info(f"Frame dimensions: {frame_width}x{frame_height}")
+    logger.info(f"FPS: {fps:.2f}")
+    logger.info(f"Security mode: {security_mode}")
+    logger.info(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
+    logger.info(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
     if geofence_points:
-        print(f"Geofence points: {len(geofence_points)} points")
-    print(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
-    print(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
-    print(f"Output: {output_path}")
+        logger.info(f"Geofence points: {len(geofence_points)} points")
+    logger.info(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
+    logger.info(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
+    logger.info(f"Output: {output_path}")
     
     # Show detector configuration summary
-    print("\nActive Detectors:")
-    print(f"- {len(bm.detectors)} detectors loaded")
+    logger.info("Active Detectors:")
+    logger.info(f"- {len(bm.detectors)} detectors loaded")
     for i, detector in enumerate(bm.detectors):
         detector_name = detector.__class__.__name__
-        print(f"  {i+1}. {detector_name}")
+        logger.info(f"  {i+1}. {detector_name}")
     
     # Show key parameters for current security level
-    print(f"\nSecurity Level '{security_mode.upper()}' Parameters:")
+    logger.info(f"Security Level '{security_mode.upper()}' Parameters:")
     if 'loiter' in behavior_cfg:
         loiter_cfg = behavior_cfg['loiter']
         min_radius = loiter_cfg.get('min_spatial_threshold_px')
@@ -368,15 +368,15 @@ def main():
         temporal_threshold = loiter_cfg.get('temporal_threshold_sec')
         grace_period = loiter_cfg.get('grace_period_sec')
         if min_radius is not None and max_radius is not None:
-            print(f"- Loitering radius: {min_radius}px–{max_radius}px")
+            logger.info(f"- Loitering radius: {min_radius}px–{max_radius}px")
         elif min_radius is not None:
-            print(f"- Loitering min radius: {min_radius}px")
+            logger.info(f"- Loitering min radius: {min_radius}px")
         elif max_radius is not None:
-            print(f"- Loitering max radius: {max_radius}px")
+            logger.info(f"- Loitering max radius: {max_radius}px")
         if temporal_threshold is not None:
-            print(f"- Loitering time threshold: {temporal_threshold}s")
+            logger.info(f"- Loitering time threshold: {temporal_threshold}s")
         if grace_period is not None:
-            print(f"- Loitering grace period: {grace_period}s")
+            logger.info(f"- Loitering grace period: {grace_period}s")
     if 'sudden_movement' in behavior_cfg:
         sudden_cfg = behavior_cfg['sudden_movement']
         normal_window = sudden_cfg.get('normal_window_sec')
@@ -385,24 +385,24 @@ def main():
         stationary_threshold = sudden_cfg.get('stationary_threshold')
         grace_period = sudden_cfg.get('grace_period_sec')
         if normal_window is not None and sudden_window is not None:
-            print(f"- Sudden movement windows: normal {normal_window}s | sudden {sudden_window}s")
+            logger.info(f"- Sudden movement windows: normal {normal_window}s | sudden {sudden_window}s")
         else:
             if normal_window is not None:
-                print(f"- Sudden movement normal window: {normal_window}s")
+                logger.info(f"- Sudden movement normal window: {normal_window}s")
             if sudden_window is not None:
-                print(f"- Sudden movement detection window: {sudden_window}s")
+                logger.info(f"- Sudden movement detection window: {sudden_window}s")
         if normalized_threshold is not None:
-            print(f"- Sudden movement normalized threshold: {normalized_threshold}")
+            logger.info(f"- Sudden movement normalized threshold: {normalized_threshold}")
         if stationary_threshold is not None:
-            print(f"- Sudden movement stationary speed: {stationary_threshold}px/s")
+            logger.info(f"- Sudden movement stationary speed: {stationary_threshold}px/s")
         if grace_period is not None:
-            print(f"- Sudden movement grace period: {grace_period}s")
+            logger.info(f"- Sudden movement grace period: {grace_period}s")
     if 'clustering' in behavior_cfg:
         cluster_cfg = behavior_cfg['clustering']
-        print(f"- Clustering group size: {cluster_cfg['group_size']} people")
-        print(f"- Clustering radius: {cluster_cfg['radius_px']}px")
+        logger.info(f"- Clustering group size: {cluster_cfg['group_size']} people")
+        logger.info(f"- Clustering radius: {cluster_cfg['radius_px']}px")
     
-    print(f"{'='*50}")
+    logger.info("=" * 50)
     print("Press 'q' to quit processing\n")
 
     frame_idx = 0
@@ -454,10 +454,10 @@ def main():
 
                 results = model.track(frame, **track_kwargs)[0]
             except Exception as e:
-                print(f"YOLO tracking error on frame {frame_idx}: {e}")
+                logger.error(f"YOLO tracking error on frame {frame_idx}: {e}")
                 processing_errors += 1
                 if processing_errors > max_errors:
-                    print("Too many processing errors, stopping")
+                    logger.error("Too many processing errors, stopping")
                     break
                 continue
             
@@ -692,7 +692,7 @@ def main():
                             print(f"[FRAME {frame_idx}] [PRIMUS] {msg} tracks={track_ids}")
                 except Exception as e:
                     # Fusion engine should not stop the pipeline
-                    print(f"Fusion engine error: {e}")
+                    logger.error(f"Fusion engine error: {e}")
 
                 # DEBUG: Check if pose events are being generated
                 pose_events = [e for e in events if e.get('type') in [
@@ -701,13 +701,13 @@ def main():
                     'threatening_formation', 'stalking_behavior'
                 ]]
                 if pose_events:
-                    print(f"[DEBUG] Pose events detected: {len(pose_events)}")
+                    logger.debug(f"Pose events detected: {len(pose_events)}")
             except Exception as e:
-                print(f"Behavior analysis error on frame {frame_idx}: {e}")
+                logger.error(f"Behavior analysis error on frame {frame_idx}: {e}")
                 processing_errors += 1
                 events = []
                 if processing_errors > max_errors:
-                    print("Too many analysis errors, stopping")
+                    logger.error("Too many analysis errors, stopping")
                     break
             
             # Visualize tracked objects with enhanced ID display
@@ -918,10 +918,10 @@ def main():
                       f"Avg IDs/person: {avg_ids_per_person:.1f}")
     
     except KeyboardInterrupt:
-        print("\nInterrupted by user")
+        logger.info("Interrupted by user")
     
     except Exception as e:
-        print(f"Unexpected error: {e}")
+        logger.error(f"Unexpected error: {e}")
     
     finally:
         # Shutdown pose worker if running
@@ -937,25 +937,25 @@ def main():
         cv2.destroyAllWindows()
         
         # Final summary with comprehensive status
-        print(f"\n{'='*50}")
-        print("PROCESSING SUMMARY")
-        print(f"{'='*50}")
-        print(f"Total frames processed: {frame_idx}")
-        print(f"Processing errors: {processing_errors}")
-        print(f"Output video saved: {output_path}")
-        print(f"Security mode: {security_mode}")
-        print(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
-        print(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
-        print(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
-        print(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
+        logger.info("=" * 50)
+        logger.info("PROCESSING SUMMARY")
+        logger.info("=" * 50)
+        logger.info(f"Total frames processed: {frame_idx}")
+        logger.info(f"Processing errors: {processing_errors}")
+        logger.info(f"Output video saved: {output_path}")
+        logger.info(f"Security mode: {security_mode}")
+        logger.info(f"Door monitoring: {'Enabled' if has_doors else 'Disabled'}")
+        logger.info(f"Geofence: {'Active' if geofence_points else 'Inactive'}")
+        logger.info(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
+        logger.info(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
         
         # Tracker ID Stability Report
-        print(f"\n{'='*50}")
-        print("TRACKER ID STABILITY REPORT")
-        print(f"{'='*50}")
-        print(f"Total unique IDs created: {track_id_stats['total_ids_created']}")
-        print(f"Active IDs at end: {len(track_id_stats['active_ids'])}")
-        print(f"Potential ID switches detected: {track_id_stats['id_switches']}")
+        logger.info("=" * 50)
+        logger.info("TRACKER ID STABILITY REPORT")
+        logger.info("=" * 50)
+        logger.info(f"Total unique IDs created: {track_id_stats['total_ids_created']}")
+        logger.info(f"Active IDs at end: {len(track_id_stats['active_ids'])}")
+        logger.info(f"Potential ID switches detected: {track_id_stats['id_switches']}")
         
         if track_id_stats['total_ids_created'] > 0:
             # Calculate metrics
@@ -964,37 +964,37 @@ def main():
                 for tid in track_id_stats['all_ids_seen']
             ) / track_id_stats['total_ids_created']
             
-            print(f"Average ID lifespan: {avg_lifespan:.1f} frames ({avg_lifespan/fps:.1f} seconds)")
+            logger.info(f"Average ID lifespan: {avg_lifespan:.1f} frames ({avg_lifespan/fps:.1f} seconds)")
             
             # Stability score (lower is better)
             # Ideal: total_ids ≈ max concurrent people
             # Poor: total_ids >> max concurrent people
             max_concurrent = max(len(track_id_stats['active_ids']), 1)
             stability_ratio = track_id_stats['total_ids_created'] / max_concurrent
-            print(f"ID stability ratio: {stability_ratio:.2f} (target: ≤1.5, yours: {'GOOD ✓' if stability_ratio <= 1.5 else 'NEEDS TUNING' if stability_ratio <= 3.0 else 'POOR ✗'})")
+            logger.info(f"ID stability ratio: {stability_ratio:.2f} (target: ≤1.5, yours: {'GOOD ✓' if stability_ratio <= 1.5 else 'NEEDS TUNING' if stability_ratio <= 3.0 else 'POOR ✗'})")
             
             if stability_ratio > 2.0:
-                print("\n⚠️  RECOMMENDATION: Tracker is creating too many IDs!")
-                print("   → Try increasing 'new_track_thresh' to 0.7")
-                print("   → Try increasing 'match_thresh' to 0.75-0.8")
-                print("   → See TRACKER_STABILITY_GUIDE.md for details")
+                logger.warning("RECOMMENDATION: Tracker is creating too many IDs!")
+                logger.warning("   → Try increasing 'new_track_thresh' to 0.7")
+                logger.warning("   → Try increasing 'match_thresh' to 0.75-0.8")
+                logger.warning("   → See TRACKER_STABILITY_GUIDE.md for details")
         
-        print(f"{'='*50}")
+        logger.info("=" * 50)
         
         # Get final status from behavior manager
         try:
             final_status = bm.get_comprehensive_status()
-            print(f"\nFinal Detector Status:")
+            logger.info("Final Detector Status:")
             if 'loitering' in final_status:
                 loiter_status = final_status['loitering']
-                print(f"- Loitering: {loiter_status['active_loiterers']} active loiterers")
+                logger.info(f"- Loitering: {loiter_status['active_loiterers']} active loiterers")
             if 'sudden_movement' in final_status:
-                print(f"- Movement detection active")
-            print(f"- Total active alerts: {len(bm.active_alerts)}")
+                logger.info(f"- Movement detection active")
+            logger.info(f"- Total active alerts: {len(bm.active_alerts)}")
         except Exception as e:
-            print(f"Error getting final status: {e}")
+            logger.error(f"Error getting final status: {e}")
             
-        print(f"{'='*50}")
+        logger.info("=" * 50)
 
 if __name__ == "__main__":
     main()
