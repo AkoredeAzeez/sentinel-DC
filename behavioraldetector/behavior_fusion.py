@@ -11,8 +11,32 @@ models and richer context inputs.
 """
 import time
 import math
+import logging
 from typing import Dict, List, Any, Optional, Tuple
+from alert_manager import AlertManager
 
+
+# Gait-to-Behavior mapping for simplified gait parsing
+# Maps detected gait patterns to behavior keys and risk scores
+GAIT_TO_BEHAVIOR_MAP = {
+    # Suspicious Gaits
+    'stop_start': {'behavior_key': 'loitering', 'score': 1.5},
+    'erratic_path': {'behavior_key': 'evasive_movement', 'score': 2.0},
+    'zigzag_path': {'behavior_key': 'evasive_movement', 'score': 2.5},
+    'wide_legged_stiff': {'behavior_key': 'concealment', 'score': 3.0},
+    'hesitant_steps': {'behavior_key': 'loitering', 'score': 2.0},
+
+    # Criminal / Evasive Gaits
+    'stalking_gait': {'behavior_key': 'stalking', 'score': 7.0},
+    'loop_gait': {'behavior_key': 'loitering', 'score': 4.0},
+    'tight_group_gait': {'behavior_key': 'cluster', 'score': 5.0},
+    'sneak_gait': {'behavior_key': 'access_attempt', 'score': 6.0},
+
+    # Emergency Gaits
+    'stumbling_unstable': {'behavior_key': 'medical_distress', 'score': 5.0},
+    'running_glancing_back': {'behavior_key': 'panic_escape', 'score': 4.0},
+    'sudden_sprint': {'behavior_key': 'theft_flight', 'score': 6.0}
+}
 
 # Default weights removed: consumers must supply weights via config if needed.
 # Keeping an empty dict avoids implicit scoring from hard-coded defaults.
@@ -93,6 +117,10 @@ class FusionEngine:
         self.formatted_border = cfg.get('formatted_border', '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
         # How long (seconds) to consider a detection "recent" for contextual checks
         self.recent_window_seconds = float(cfg.get('recent_window_seconds', 5.0))
+        
+        # Initialize centralized AlertManager
+        self.alert_manager = AlertManager(logger=logging.getLogger(__name__))
+
 
     def _prune(self, now: float) -> None:
         cutoff = now - self.window_seconds
@@ -102,6 +130,40 @@ class FusionEngine:
                 self.history[tid] = entries
             else:
                 del self.history[tid]
+
+    def process_gait_event(self, gait_type: str, track_id: int, metadata: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        """
+        Process a gait event using GAIT_TO_BEHAVIOR_MAP and generate alerts via AlertManager.
+        
+        Args:
+            gait_type: The detected gait pattern type
+            track_id: The tracked object identifier
+            metadata: Optional metadata for additional context
+            
+        Returns:
+            Alert message if generated, None otherwise
+        """
+        # Look up the gait in the mapping
+        gait_mapping = GAIT_TO_BEHAVIOR_MAP.get(gait_type)
+        
+        if gait_mapping:
+            behavior_key = gait_mapping['behavior_key']
+            score = gait_mapping['score']
+            
+            # Use AlertManager to generate the alert
+            return self.alert_manager.generate_alert(
+                track_id=track_id,
+                behavior_key=behavior_key,
+                risk_score=score,
+                metadata=metadata
+            )
+        else:
+            # Unknown gait type - log at debug level
+            logging.getLogger(__name__).debug(
+                f"Unknown gait type '{gait_type}' for track_id {track_id}"
+            )
+            return None
+
 
     def ingest_events(self, events: List[Dict[str, Any]], tracked: List[Dict[str, Any]], frame_idx: int = 0) -> List[Dict[str, Any]]:
         """Ingest events produced by detectors and produce aggregated alerts.

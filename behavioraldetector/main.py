@@ -11,8 +11,13 @@ import os
 import time
 import threading
 import queue
+import logging
+from logger_setup import setup_logging
 
 # Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
+
+# Initialize logging
+logger = logging.getLogger(__name__)
 
 
 def create_geofence_points(video_source, frame_width, frame_height):
@@ -167,6 +172,9 @@ def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_widt
 
 
 def main():
+    # Setup logging first
+    setup_logging(logging.INFO)
+    
     cfg = load_config()
     # detection classes: None => detect all classes; list => pass to YOLO.classes
     detect_classes = cfg.get('detect_classes', [0])
@@ -177,13 +185,13 @@ def main():
     
     # Check if configuration loading failed
     if security_mode is None or behavior_cfg is None:
-        print("Failed to load behavior configuration. Exiting.")
+        logger.error("Failed to load behavior configuration. Exiting.")
         return
     
     # Initialize video capture
     cap = cv2.VideoCapture(cfg['input'])
     if not cap.isOpened():
-        print("Error: Could not open video source")
+        logger.error("Could not open video source")
         return
     
     # Get consistent video properties
@@ -197,7 +205,7 @@ def main():
     display_width = int(frame_width * display_scale)
     display_height = int(frame_height * display_scale)
     
-    print(f"Video properties: {frame_width}x{frame_height} @ {fps:.2f}fps")
+    logger.info(f"Video properties: {frame_width}x{frame_height} @ {fps:.2f}fps")
     
     # Create geofence if doors are present
     geofence_points = None
@@ -417,7 +425,7 @@ def main():
         while True:
             ret, frame = cap.read()
             if not ret:
-                print("End of video reached or read error")
+                logger.info("End of video reached or read error")
                 break
                 
             frame_idx += 1
@@ -476,7 +484,7 @@ def main():
                             track_id_stats['all_ids_seen'].add(track_id)
                             track_id_stats['total_ids_created'] += 1
                             track_id_stats['id_created_frame'][track_id] = frame_idx
-                            print(f"[Frame {frame_idx}] NEW TRACK ID: {track_id} (Total: {track_id_stats['total_ids_created']})")
+                            logger.debug(f"NEW TRACK ID: {track_id} (Total: {track_id_stats['total_ids_created']}) at frame {frame_idx}")
                         
                         track_id_stats['id_last_seen'][track_id] = frame_idx
                         
@@ -898,13 +906,13 @@ def main():
             # Check for quit command
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
-                print("Quit command received")
+                logger.info("Quit command received")
                 break
             
             # Progress indicator with tracker stats
             if frame_idx % 100 == 0:
                 avg_ids_per_person = track_id_stats['total_ids_created'] / max(1, len(track_id_stats['active_ids']))
-                print(f"Processed {frame_idx} frames... "
+                logger.info(f"Processed {frame_idx} frames - "
                       f"Active IDs: {len(track_id_stats['active_ids'])}, "
                       f"Total created: {track_id_stats['total_ids_created']}, "
                       f"Avg IDs/person: {avg_ids_per_person:.1f}")
