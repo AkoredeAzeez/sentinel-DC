@@ -29,6 +29,49 @@ class PoseAnalysisDetector(BaseDetector):
         
         # Initialize advanced analyzer
         self.gait_analyzer = AdvancedGaitAnalyzer(self.cfg)
+
+        # Normalization mapping: analyzer labels -> micro-gait keys used by fusion
+        self._behavior_normalize_map = {
+            # Category A
+            'stop-start': 'stop_start',
+            'stop_start': 'stop_start',
+            'stop start': 'stop_start',
+            'erratic_path': 'erratic_path',
+            'zigzag': 'zigzag',
+            'wide_legged': 'wide_legged',
+            'wide-legged': 'wide_legged',
+            'stiff_steps': 'stiff_steps',
+            'hesitant': 'hesitant',
+            'camera_avoidance': 'camera_avoidance',
+            'avoid_camera': 'camera_avoidance',
+
+            # Category B
+            'stalking': 'stalking',
+            'stalking_pattern': 'stalking_pattern',
+            'loop': 'loop_gait',
+            'loop_gait': 'loop_gait',
+            'tight_formation': 'tight_coordinated_formation',
+            'tight_coordinated_formation': 'tight_coordinated_formation',
+            'sneak': 'sneak_gait',
+            'sneak_gait': 'sneak_gait',
+            'decoy': 'decoy_gait',
+            'decoy_gait': 'decoy_gait',
+
+            # Category C
+            'stumbling': 'stumbling',
+            'unstable': 'stumbling',
+            'running_glancing_back': 'running_glancing_back',
+            'running-glancing-back': 'running_glancing_back',
+            'sudden_sprint': 'sudden_sprint',
+            'sudden-sprint': 'sudden_sprint',
+            'dragging': 'dragging_gait',
+            'dragging_gait': 'dragging_gait',
+            
+            # Generic fallbacks
+            'loitering': 'loitering',
+            'suspicious': 'suspicious',
+            'aggressive': 'aggressive_behavior'
+        }
         
         # Thresholds for event generation
         self.gait_threshold = self.cfg.get('gait_anomaly_threshold', 0.6)
@@ -99,32 +142,64 @@ class PoseAnalysisDetector(BaseDetector):
             
             # Analyze gait pattern over time
             gait_res = self.gait_analyzer.analyze_gait(tid, list(self.pose_history[tid]))
-            
+
             if gait_res.get('anomaly_score', 0) > self.gait_threshold:
                 gait_type = gait_res.get('gait_type', 'anomalous')
                 behaviors = gait_res.get('behaviors', [])
-                
-                # Map gait types to event types
+
+                # Normalize behaviors and gait_type into micro-gait keys expected by fusion
+                def _norm_label(lbl):
+                    if not isinstance(lbl, str):
+                        return None
+                    key = lbl.strip().lower().replace(' ', '_')
+                    return self._behavior_normalize_map.get(key, key)
+
+                normalized_behaviors = []
+                if isinstance(behaviors, list):
+                    for b in behaviors:
+                        nb = _norm_label(b)
+                        if nb:
+                            normalized_behaviors.append(nb)
+                else:
+                    nb = _norm_label(behaviors)
+                    if nb:
+                        normalized_behaviors.append(nb)
+
+                normalized_gait_type = _norm_label(gait_type)
+
+                # Map gait types to event types (keep existing mapping but allow more keys)
                 event_type_map = {
                     'criminal_evasive': 'criminal_behavior',
                     'suspicious_loitering': 'loitering',
                     'evasive_surveillance': 'evasive_behavior',
                     'suspicious_hesitant': 'suspicious_behavior',
                     'suspicious_concealment': 'suspicious_behavior',
-                    'injured_or_carrying': 'abnormal_gait'
+                    'injured_or_carrying': 'abnormal_gait',
+                    # map some normalized gait types
+                    'sneak_gait': 'criminal_behavior',
+                    'stalking_pattern': 'stalking_behavior',
+                    'decoy_gait': 'suspicious_behavior',
+                    'dragging_gait': 'person_in_distress',
+                    'running_glancing_back': 'suspicious_behavior',
+                    'sudden_sprint': 'sudden_movement',
+                    'camera_avoidance': 'suspicious_behavior',
+                    'tight_coordinated_formation': 'group_coordination',
+                    'loop_gait': 'loitering'
                 }
-                
-                event_type = event_type_map.get(gait_type, 'abnormal_gait')
-                
+
+                event_type = event_type_map.get(normalized_gait_type or gait_type, 'abnormal_gait')
+
                 events.append(DetectionEvent(
                     event_type=event_type,
                     confidence=gait_res.get('anomaly_score', 0.0),
                     track_ids=[tid],
-                    description=f"{gait_type.replace('_', ' ').title()}: {', '.join(behaviors)}",
+                    description=f"{(gait_type or '').replace('_', ' ').title()}: {', '.join(behaviors if isinstance(behaviors, list) else [behaviors])}",
                     timestamp=time.time(),
                     metadata={
-                        'gait_type': gait_type,
-                        'behaviors': behaviors,
+                        'gait_type': normalized_gait_type,
+                        'raw_gait_type': gait_type,
+                        'behaviors': normalized_behaviors,
+                        'raw_behaviors': behaviors,
                         'metrics': gait_res.get('metrics', {}),
                         'frame_num': self.current_frame
                     }
