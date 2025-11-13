@@ -35,12 +35,12 @@ dist/
 
 # Model weights (YOLO, DeepSORT, etc.)
 *.pt
-!*dako.pt
 *.pth
 *.onnx
 *.engine
 *.trt
 *.pb
+
 # Common weight directories / names
 weights/
 models/
@@ -63,6 +63,7 @@ results/
 runs/
 *.csv
 output_detected.mp4
+samples/
 
 # Config backups
 *.yaml~

@@ -13,7 +13,7 @@ import threading
 import queue
 import logging
 from logger_setup import setup_logging
-
+import download
 # Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
 
 # Initialize logging
