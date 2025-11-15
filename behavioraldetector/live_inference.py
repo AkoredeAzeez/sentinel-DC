@@ -6,26 +6,53 @@ from collections import deque
 import time
 import os
 import sys
+import logging
 sys.path.insert(0, 'OpenGait/opengait')  # For utils
 sys.path.insert(0, 'OpenGait')  # For opengait package
 
-# Initialize distributed for single process
-os.environ['MASTER_ADDR'] = 'localhost'
-os.environ['MASTER_PORT'] = '12345'
-torch.distributed.init_process_group('gloo', rank=0, world_size=1)
+# Patch torch.distributed to avoid initialization issues
+torch.distributed.get_rank = lambda: 0
+torch.distributed.get_world_size = lambda: 1
+torch.distributed.is_initialized = lambda: True
 
 # OpenGait imports
 from opengait.modeling.models import SkeletonGaitPP
 from opengait.utils import config_loader
 from datasets.pretreatment_heatmap import GenerateHeatmapTransform, HeatmapAlignment
 
+# Patch MessageManager to handle missing logger
+try:
+    from opengait.utils.msg_manager import MessageManager
+    original_init = MessageManager.__init__
+    def patched_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        if not hasattr(self, 'logger') or self.logger is None:
+            self.logger = logging.getLogger(__name__)
+    MessageManager.__init__ = patched_init
+except Exception as e:
+    print(f"Warning: Could not patch MessageManager: {e}")
+
 class LiveGaitInference:
     def __init__(self, config_path='OpenGait/configs/skeletongait/skeletongait++_CCPG.yaml', checkpoint_path=None, seq_len=30, img_size=64):
         self.seq_len = seq_len
         self.img_size = img_size
         
+        # Initialize distributed for single process if not already
+        if not torch.distributed.is_initialized():
+            os.environ['MASTER_ADDR'] = '127.0.0.1'
+            os.environ['MASTER_PORT'] = '12345'
+            try:
+                torch.distributed.init_process_group('gloo', rank=0, world_size=1)
+            except Exception as e:
+                print(f"Warning: Could not initialize distributed: {e}. Proceeding without.")
+                # Patch to avoid errors
+                torch.distributed.get_rank = lambda: 0
+                torch.distributed.get_world_size = lambda: 1
+                torch.distributed.is_initialized = lambda: True
+        
         # Load config
-        self.cfgs = config_loader(config_path)
+        with open(config_path, 'r', encoding='utf-8', errors='ignore') as f:
+            self.cfgs = yaml.safe_load(f)
         
         # Load model
         self.model = SkeletonGaitPP(self.cfgs, training=False)
@@ -34,7 +61,7 @@ class LiveGaitInference:
         self.model.eval()
         
         # Load heatmap generator config
-        with open('OpenGait/configs/skeletongait/pretreatment_heatmap.yaml', 'r') as f:
+        with open('OpenGait/configs/skeletongait/pretreatment_heatmap.yaml', 'r', encoding='utf-8', errors='ignore') as f:
             heatmap_cfg = yaml.safe_load(f)
         
         # Replace variables

@@ -3,7 +3,7 @@ from ultralytics import YOLO
 from behavior_manager import BehaviorManager
 from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
-from utils import load_config, generate_alert_message, ask_for_doors, ask_for_security_level
+from bd_utils import load_config, generate_alert_message, ask_for_doors, ask_for_security_level
 from object.objects import PROHIBITED_OBJECTS, map_coco_to_prohibited
 from behavior_fusion import FusionEngine
 import yaml
@@ -20,7 +20,7 @@ import download
 try:
     from live_inference import LiveGaitInference, GaitGallery
 except ImportError as e:
-    logger.warning(f"Gait inference import failed: {e}. Gait recognition will be disabled.")
+    print(f"Gait inference import failed: {e}. Gait recognition will be disabled.")
     LiveGaitInference = None
     GaitGallery = None
 
