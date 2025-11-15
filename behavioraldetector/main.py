@@ -16,6 +16,14 @@ from logger_setup import setup_logging
 import download
 # Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
 
+# Import gait inference (lazy import to avoid loading if not used)
+try:
+    from live_inference import LiveGaitInference, GaitGallery
+except ImportError as e:
+    logger.warning(f"Gait inference import failed: {e}. Gait recognition will be disabled.")
+    LiveGaitInference = None
+    GaitGallery = None
+
 # Initialize logging
 logger = logging.getLogger(__name__)
 
@@ -296,6 +304,20 @@ def main():
     # Initialize BehaviorManager with selected configuration
     bm = initialize_behavior_manager(behavior_cfg, fps, has_doors, geofence_points, 
                                    frame_width, frame_height, security_mode)
+
+    # Initialize gait inference if available
+    try:
+        from live_inference import LiveGaitInference, GaitGallery
+        gait_config = cfg.get('gait', {})
+        checkpoint_path = gait_config.get('checkpoint_path', 'OpenGait/output/SkeletonGait-60000.pt')
+        config_path = gait_config.get('config_path', 'OpenGait/configs/skeletongait++/skeletongait++_CCPG.yaml')
+        inferencer = LiveGaitInference(checkpoint_path, config_path)
+        gallery = GaitGallery()
+        logger.info("Gait inference initialized")
+    except Exception as e:
+        logger.warning(f"Could not initialize gait inference: {e}")
+        inferencer = None
+        gallery = None
 
     # Initialize fusion engine (Escalation Aggregator)
     fusion = FusionEngine(cfg.get('fusion', {}))
@@ -672,6 +694,26 @@ def main():
                                             pass
                                     except Exception:
                                         pass
+
+                # Gait inference
+                if inferencer is not None and gallery is not None:
+                    for obj in tracked:
+                        if 'pose_keypoints' in obj:
+                            try:
+                                bbox = obj['tlbr']  # [y1, x1, y2, x2]
+                                # Convert to [x1, y1, x2, y2]
+                                x1, y1, x2, y2 = bbox[1], bbox[0], bbox[3], bbox[2]
+                                inferencer.add_frame(obj['track_id'], obj['pose_keypoints'], [x1, y1, x2, y2])
+                                embedding = inferencer.infer(obj['track_id'])
+                                if embedding is not None:
+                                    identity = gallery.identify(embedding)
+                                    if identity is not None:
+                                        # Log or alert
+                                        msg = f"Gait identification: {identity}"
+                                        bm.add_active_alert((msg, [obj['track_id']]), 'gait_identification')
+                                        print(f"[FRAME {frame_idx}] [GAIT] {msg}")
+                            except Exception as e:
+                                logger.error(f"Gait inference error for track {obj['track_id']}: {e}")
 
                 events = bm.analyze(tracked) if tracked else []
 

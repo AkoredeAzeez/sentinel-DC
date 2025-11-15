@@ -131,6 +131,15 @@ class FusionEngine:
             else:
                 del self.history[tid]
 
+    def _safe_num(self, v: Any, default: float = 0.0) -> float:
+        """Convert input to float safely, returning default on failure or None."""
+        try:
+            if v is None:
+                return default
+            return float(v)
+        except Exception:
+            return default
+
     def process_gait_event(self, gait_type: str, track_id: int, metadata: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """
         Process a gait event using GAIT_TO_BEHAVIOR_MAP and generate alerts via AlertManager.
@@ -288,11 +297,11 @@ class FusionEngine:
                 lines.append('')
                 lines.append('Group Threat Assessment:')
                 for k in ['A', 'B', 'C']:
-                    v = category_totals.get(k, 0.0)
-                    m = self.category_max.get(k, 0.0)
+                    v = self._safe_num(category_totals.get(k, 0.0))
+                    m = self._safe_num(self.category_max.get(k, 0.0))
                     lines.append(f"  Category {k}: {v:.2f}/{m:.2f}")
-                overall_max = sum(self.category_max.values())
-                total_score = sum(category_totals.values())
+                overall_max = sum(self._safe_num(x) for x in self.category_max.values())
+                total_score = sum(self._safe_num(x) for x in category_totals.values())
                 pct = (total_score / overall_max) * 100.0 if overall_max > 0 else 0.0
                 lines.append('')
                 lines.append(f"Overall Threat Level: {total_score:.2f}/{overall_max:.2f}")
@@ -301,7 +310,16 @@ class FusionEngine:
                 lines.append(self.formatted_border)
                 formatted_alert_str = '\n'.join(lines)
 
-                alerts.append({'threat_report': formatted, 'formatted_alert': formatted_alert_str})
+                # Include risk_score/label/track_ids so downstream consumers can safely format messages
+                alerts.append({
+                    'track_ids': [] if tid is None else [tid],
+                    'risk_score': float(risk_score),
+                    'label': label,
+                    'events': fallback_events,
+                    'threat_report': formatted,
+                    'formatted_alert': formatted_alert_str,
+                    'frame_idx': frame_idx
+                })
                 continue
 
             # Contextual modifier: if multiple categories have non-zero totals within a short time span (e.g., last 5s), boost by 1.5x
@@ -313,8 +331,8 @@ class FusionEngine:
             contextual_multiplier = float(self.contextual_multiplier) if len(recent_cats) >= 2 else 1.0
 
             # Compute per-category and overall scores
-            category_scores = {k: float(v) * contextual_multiplier for k, v in category_totals.items()}
-            total_score = sum(category_scores.values())
+            category_scores = {k: float(self._safe_num(v)) * contextual_multiplier for k, v in category_totals.items()}
+            total_score = sum(self._safe_num(v) for v in category_scores.values())
 
             # Compute normalized risk score 0-10 using score_multiplier
             risk_score = min(10.0, float(total_score) * self.score_multiplier)
@@ -331,12 +349,12 @@ class FusionEngine:
             # Build formatted threat report per requested format
             cat_max = self.category_max
             cat_formatted = {
-                'A': (category_scores.get('A', 0.0), cat_max.get('A', 0.0)),
-                'B': (category_scores.get('B', 0.0), cat_max.get('B', 0.0)),
-                'C': (category_scores.get('C', 0.0), cat_max.get('C', 0.0)),
+                'A': (self._safe_num(category_scores.get('A', 0.0)), self._safe_num(cat_max.get('A', 0.0))),
+                'B': (self._safe_num(category_scores.get('B', 0.0)), self._safe_num(cat_max.get('B', 0.0))),
+                'C': (self._safe_num(category_scores.get('C', 0.0)), self._safe_num(cat_max.get('C', 0.0))),
             }
 
-            overall_max = sum(cat_max.values())
+            overall_max = sum(self._safe_num(x) for x in cat_max.values())
             overall_pct = (total_score / overall_max) * 100.0 if overall_max > 0 else 0.0
 
             recommended_action = 'Monitor - Continue observation'
