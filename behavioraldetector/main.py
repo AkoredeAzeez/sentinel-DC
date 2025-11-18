@@ -233,19 +233,8 @@ def main():
         exclusion_data = create_exclusion_zone_flow(cfg['input'], frame_width, frame_height)
         if exclusion_data is None:
             print("No exclusion zone configured. Proceeding without exclusions.")
-    elif resp in ['n', 'no']:
-        # User chose not to exclude items by zone — change config to detect more than just humans
-        try:
-            cfg_path = 'config.yaml'
-            print("User chose not to exclude items; updating config.yaml to detect all classes (not just humans).")
-            cfg['detect_classes'] = None
-            with open(cfg_path, 'w') as f:
-                yaml.safe_dump(cfg, f)
-            # Update runtime variable so the tracking call doesn't restrict to persons
-            detect_classes = None
-            print("Updated config.yaml: detect_classes set to null (detect all classes).")
-        except Exception as e:
-            print(f"Could not update config.yaml: {e}")
+    # Note: If user says 'no' or exclusion creation fails, we keep detect_classes as [0] (humans only)
+    # Only when exclusion zones are successfully created do we need to detect all classes
     
     # Ask user about pose detection
     enable_pose = False
@@ -268,15 +257,12 @@ def main():
     
     # Initialize YOLO model
     model = YOLO(cfg['yolo_weights'])
-    # Optionally load a secondary detector (dako.pt) when full object detection is requested
+    # Optionally load a secondary detector (dako.pt) when exclusion zones are active
     secondary_model = None
     secondary_name_map = {}
-    try:
-        need_secondary = (detect_classes is None) or (exclusion_data is not None)
-    except NameError:
-        need_secondary = (detect_classes is None)
-
-    if need_secondary:
+    
+    # Only load secondary model if exclusion zones are configured (to detect prohibited items)
+    if exclusion_data is not None:
         dako_path = cfg.get('dako_weights', 'dako.pt')
         if os.path.exists(dako_path):
             try:
@@ -287,12 +273,12 @@ def main():
                         secondary_name_map[int(k)] = v.lower()
                 except Exception:
                     secondary_name_map = {}
-                print(f"Loaded secondary detector: {dako_path}")
+                print(f"Loaded secondary detector: {dako_path} (for exclusion zone monitoring)")
             except Exception as e:
                 print(f"Warning: failed to load secondary detector {dako_path}: {e}")
                 secondary_model = None
         else:
-            print(f"Secondary detector weights not found at {dako_path}; skipping")
+            print(f"Secondary detector weights not found at {dako_path}; exclusion zones will not detect prohibited items")
     
     # Ensure behavior config receives top-level pose settings so detectors can read them
     try:
@@ -311,7 +297,8 @@ def main():
         gait_config = cfg.get('gait', {})
         checkpoint_path = gait_config.get('checkpoint_path', 'OpenGait/output/SkeletonGait-60000.pt')
         config_path = gait_config.get('config_path', 'OpenGait/configs/skeletongait++/skeletongait++_CCPG.yaml')
-        inferencer = LiveGaitInference(checkpoint_path, config_path)
+        # Pass as named args to avoid accidental argument order swap
+        inferencer = LiveGaitInference(config_path=config_path, checkpoint_path=checkpoint_path)
         gallery = GaitGallery()
         logger.info("Gait inference initialized")
     except Exception as e:
@@ -371,6 +358,7 @@ def main():
     if geofence_points:
         logger.info(f"Geofence points: {len(geofence_points)} points")
     logger.info(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
+    logger.info(f"Detection classes: {'All classes' if exclusion_data else 'Humans only'}")
     logger.info(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
     logger.info(f"Output: {output_path}")
     
@@ -465,7 +453,7 @@ def main():
                 # Build track kwargs dynamically based on detect_classes
                 track_kwargs = dict(
                     imgsz=640,  # YOLO internal processing size
-                    conf=0.25,  # Lower threshold to detect partially occluded people
+                    conf=0.15,  # Lower threshold to detect distant and partially occluded people
                     iou=0.5,    # NMS IoU threshold for overlapping detections
                     verbose=False,
                     persist=True,
@@ -557,7 +545,7 @@ def main():
 
             if secondary_model is not None:
                 try:
-                    sec_results = secondary_model.predict(frame, imgsz=640, conf=0.25)[0]
+                    sec_results = secondary_model.predict(frame, imgsz=640, conf=0.15)[0]
                     if getattr(sec_results, 'boxes', None) is not None:
                         for sbox in sec_results.boxes:
                             sx1, sy1, sx2, sy2 = sbox.xyxy[0].tolist()

@@ -2,7 +2,7 @@ debug_overlay: true
 detect_classes: null
 display_scale: 1.0
 frame_rate_override: 0
-input: ./samples/tailgating.mp4
+input: ./samples/cluster.mp4
 pose:
   alert_cooldown: 2.0
   confidence_threshold: 0.3
@@ -24,4 +24,16 @@ pose:
   speed_change_threshold: 2.0
   stance_anomaly_threshold: 0.6
   stride_analysis_window: 30
+clustering:
+  algorithms: ['kmeans', 'dbscan', 'gmm', 'hierarchical']
+  n_clusters_range: [2, 3, 4, 5]
+  dbscan_eps: 0.5
+  dbscan_min_samples: 3
+  gmm_max_components: 5
+  feature_window: 30
+  velocity_threshold: 50
+  direction_change_threshold: 45
+  min_cluster_size: 3
+  silhouette_threshold: 0.3
+  confidence_threshold: 0.6
 yolo_weights: yolo11x.pt
