@@ -45,7 +45,7 @@ class SuddenMovementDetector(BaseDetector):
             if len(positions) < self.min_positions + self.timer.seconds_to_frames(self.grace_period_sec):
                 continue
             
-            _, last_x, last_y = positions[-1]
+            _, last_x, last_y, _ = positions[-1]
             normal_velocity, sudden_velocity, velocity_difference = self._calculate_velocities(track_id, positions)
             overlay_data.append((sudden_velocity, normal_velocity, last_x, last_y))
 

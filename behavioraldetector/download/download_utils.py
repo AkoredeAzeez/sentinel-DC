@@ -25,7 +25,6 @@ def download_file(url, local_path, show_progress=True):
     local_path = Path(local_path)
     
     if local_path.exists():
-        print(f"✓ File already exists: {local_path}")
         return True
     
     print(f"Downloading {local_path.name}...")

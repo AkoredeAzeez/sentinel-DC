@@ -13,7 +13,8 @@ import threading
 import queue
 import logging
 from logger_setup import setup_logging
-import download
+import download # for model downloading utilities. DO NOT REMOVE
+import traceback
 # Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
 
 # Import gait inference (lazy import to avoid loading if not used)
@@ -738,6 +739,7 @@ def main():
                 events = []
                 if processing_errors > max_errors:
                     logger.error("Too many analysis errors, stopping")
+                    logger.error(f"Traceback: {traceback.format_exc()}")
                     break
             
             # Visualize tracked objects with enhanced ID display
