@@ -1,0 +1,3 @@
+[submodule "behavioraldetector/OpenGait"]
+	path = behavioraldetector/OpenGait
+	url = https://github.com/ShiqiYu/OpenGait.git
