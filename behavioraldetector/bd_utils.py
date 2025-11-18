@@ -60,12 +60,24 @@ def ask_for_security_level():
 def generate_alert_message(e, track_ids):
     msg = ""
 
-    # Extract helpful metadata
-    severity = e.get('severity') or e.get('confidence') or 0.0
-    pose_type = e.get('pose_type') or e.get('poseType')
-    gait_type = e.get('gait_type') or e.get('gaitType')
-    indicators = e.get('indicators') or []
-    behaviors = e.get('behaviors') or []
+    # Handle both dict-like events and DetectionEvent objects
+    if hasattr(e, 'confidence'):  # DetectionEvent object
+        severity = getattr(e, 'confidence', 0.0)
+        event_type = getattr(e, 'event_type', None)
+        metadata = getattr(e, 'metadata', {})
+        pose_type = None
+        gait_type = None
+        indicators = []
+        behaviors = []
+    else:  # dict-like event
+        # Extract helpful metadata
+        severity = e.get('severity') or e.get('confidence') or 0.0
+        pose_type = e.get('pose_type') or e.get('poseType')
+        gait_type = e.get('gait_type') or e.get('gaitType')
+        indicators = e.get('indicators') or []
+        behaviors = e.get('behaviors') or []
+        event_type = e.get('type') or e.get('event_type')
+        metadata = e.get('metadata', {})
 
     # Helper to format list nicely
     def _fmt_list(items, limit=3):
@@ -76,8 +88,6 @@ def generate_alert_message(e, track_ids):
             return ', '.join(items)
         return ', '.join(items[:limit]) + ', ...'
 
-    event_type = e.get('type')
-
     if event_type == 'tailgating':
         msg = f"TAILGATING DETECTED: ID(s) {track_ids}"
     elif event_type == 'group_tailgating':
@@ -85,7 +95,35 @@ def generate_alert_message(e, track_ids):
     elif event_type == 'suspicious_entry':
         msg = f"SUSPICIOUS ENTRY: ID {track_ids[0] if track_ids else 'Unknown'}"
     elif event_type == 'clustering':
-        msg = f"CLUSTERING DETECTED: IDs {track_ids}"
+        # Enhanced clustering message with metadata
+        base_msg = f"CLUSTERING DETECTED: IDs {track_ids}"
+        details = []
+
+        # Add algorithm information from metadata
+        algorithm = metadata.get('algorithm')
+        if algorithm:
+            details.append(f"algorithm={algorithm}")
+
+        # Add pattern type
+        pattern_type = metadata.get('pattern_type')
+        if pattern_type:
+            details.append(f"pattern={pattern_type}")
+
+        # Add cluster size
+        cluster_size = metadata.get('cluster_size')
+        if cluster_size:
+            details.append(f"size={cluster_size}")
+
+        # Add silhouette score (quality metric)
+        silhouette_score = metadata.get('silhouette_score')
+        if silhouette_score is not None:
+            details.append(f"quality={silhouette_score:.2f}")
+
+        # Add confidence score
+        if severity:
+            details.append(f"confidence={float(severity):.2f}")
+
+        msg = base_msg + (f" ({', '.join(details)})" if details else "")
     elif event_type == 'loitering':
         base = f"LOITERING DETECTED: ID {track_ids[0] if track_ids else 'Unknown'}"
         details = []
@@ -130,7 +168,7 @@ def generate_alert_message(e, track_ids):
         msg = base + (": " + ", ".join(details) if details else "")
     else:
         # Fallback: include description and confidence
-        desc = e.get('description') or ''
+        desc = getattr(e, 'description', '') if hasattr(e, 'description') else e.get('description', '')
         msg = f"{event_type.upper()}: {desc}"
         if severity:
             msg += f" (score={float(severity):.2f})"

@@ -52,6 +52,9 @@ class ClusteringDetector(BaseDetector):
         self.feature_window = clustering_config.get('feature_window', 30)  # frames
         self.velocity_threshold = clustering_config.get('velocity_threshold', 50)  # px/frame
         self.direction_change_threshold = clustering_config.get('direction_change_threshold', 45)  # degrees
+        
+        # Depth-invariant features
+        self.use_distance_invariant = clustering_config.get('use_distance_invariant', self.depth_enabled)
 
         # Detection thresholds
         self.min_cluster_size = clustering_config.get('min_cluster_size', 3)
@@ -118,8 +121,12 @@ class ClusteringDetector(BaseDetector):
             if len(self.track_histories[track_id]) < 2:
                 continue
 
-            # Extract features
-            feature_vector = self._compute_feature_vector(track_id)
+            # Extract features based on mode
+            if self.use_distance_invariant and self.distance_invariant_features:
+                feature_vector = self._compute_distance_invariant_features(track_id, obj)
+            else:
+                feature_vector = self._compute_pixel_features(track_id)
+                
             if feature_vector is not None:
                 features.append(feature_vector)
                 track_ids.append(track_id)
@@ -129,9 +136,9 @@ class ClusteringDetector(BaseDetector):
 
         return np.array(features), track_ids
 
-    def _compute_feature_vector(self, track_id: int) -> Optional[np.ndarray]:
+    def _compute_pixel_features(self, track_id: int) -> Optional[np.ndarray]:
         """
-        Compute feature vector for a track
+        Compute pixel-based feature vector for a track (legacy method)
 
         Args:
             track_id: Track identifier
@@ -196,6 +203,44 @@ class ClusteringDetector(BaseDetector):
             spread_x, spread_y, area_covered  # spatial features
         ])
 
+        return feature_vector
+    
+    def _compute_distance_invariant_features(self, track_id: int, tracked_object: TrackedObject) -> Optional[np.ndarray]:
+        """
+        Compute distance-invariant feature vector for a track
+
+        Args:
+            track_id: Track identifier
+            tracked_object: Current tracked object with bbox and pose info
+
+        Returns:
+            Feature vector or None if insufficient data
+        """
+        if not self.distance_invariant_features:
+            return None
+            
+        history = list(self.track_histories[track_id])
+        if len(history) < 3:
+            return None
+
+        # Prepare bbox history (we need bbox for each position in history)
+        # For now, use current bbox as approximation - in practice you'd store bbox history
+        bbox_history = [tracked_object.get('tlbr', (0, 0, 10, 10))] * len(history)
+        
+        # Get pose keypoints if available (from pose detector integration)
+        pose_history = None
+        if hasattr(tracked_object, 'keypoints') and tracked_object.keypoints is not None:
+            pose_history = [tracked_object.keypoints] * len(history)
+        
+        # Get object class for depth estimation
+        obj_class = tracked_object.get('cls', 0)
+        class_name = 'person' if obj_class == 0 else f'class_{obj_class}'
+        
+        # Extract distance-invariant features
+        feature_vector = self.distance_invariant_features.extract_features(
+            history, bbox_history, pose_history, class_name
+        )
+        
         return feature_vector
     
     def _apply_clustering_algorithms(self, features: np.ndarray) -> Dict[str, Dict]:
@@ -535,6 +580,8 @@ class ClusteringDetector(BaseDetector):
             'min_cluster_size': self.min_cluster_size,
             'silhouette_threshold': self.silhouette_threshold,
             'confidence_threshold': self.confidence_threshold,
+            'depth_enabled': self.depth_enabled,
+            'use_distance_invariant': self.use_distance_invariant,
             'frame_count': self.timer.frame,
             'parameters': {
                 'n_clusters_range': self.n_clusters_range,

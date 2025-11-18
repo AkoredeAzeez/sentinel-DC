@@ -3,6 +3,7 @@ from typing import Any, Dict, List
 
 import cv2
 from cv2.typing import MatLike
+import numpy as np
 
 from .timer import Timer
 from .base_detector import BaseDetector, DetectionEvent, EventType, TrackedObject
@@ -19,8 +20,15 @@ class LoiteringDetector(BaseDetector):
         self.max_spatial_threshold_px = self.cfg.get('max_spatial_threshold_px', 100)
         self.temporal_threshold_sec = self.cfg.get('temporal_threshold_sec', 15)
         self.grace_period_sec = self.cfg.get('grace_period_sec', 1)
+        
+        # Depth-aware settings
+        self.use_real_world_distances = self.cfg.get('use_real_world_distances', self.depth_enabled)
+        if self.use_real_world_distances:
+            self.min_spatial_threshold_m = self.cfg.get('min_spatial_threshold_m', 2.0)  # meters
+            self.max_spatial_threshold_m = self.cfg.get('max_spatial_threshold_m', 5.0)  # meters
 
         self.position_history = defaultdict(list)
+        self.depth_history = defaultdict(list)  # Store depth estimates
         self.min_positions = self.timer.seconds_to_frames(self.temporal_threshold_sec)
 
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
@@ -34,12 +42,22 @@ class LoiteringDetector(BaseDetector):
             if len(positions) < self.min_positions + self.timer.seconds_to_frames(self.grace_period_sec):
                 continue
 
-            max_dist, avg_x, avg_y = self._calculate_max_distance(positions)
-            overlay_data.append((avg_x, avg_y, max_dist, track_id))
-            is_loitering = self.min_spatial_threshold_px <= max_dist <= self.max_spatial_threshold_px
+            max_dist, avg_x, avg_y, dist_unit = self._calculate_max_distance(track_id, positions)
+            
+            # Use appropriate thresholds based on distance mode
+            if self.use_real_world_distances:
+                min_thresh = self.min_spatial_threshold_m
+                max_thresh = self.max_spatial_threshold_m
+                unit_str = "m"
+            else:
+                min_thresh = self.min_spatial_threshold_px
+                max_thresh = self.max_spatial_threshold_px
+                unit_str = "px"
+                
+            is_loitering = min_thresh <= max_dist <= max_thresh
             
             if is_loitering:
-                confidence = max(0, 1 - max_dist / self.max_spatial_threshold_px)
+                confidence = max(0, 1 - max_dist / max_thresh)
                 if len(positions) > self.min_positions:
                     time_description = f"a while"
                 else:
@@ -49,15 +67,17 @@ class LoiteringDetector(BaseDetector):
                     event_type=EventType.LOITERING.value,
                     confidence=confidence,
                     track_ids=[track_id],
-                    description=f"Person#{track_id} has been within {max_dist:.1f}px for {time_description}.",
+                    description=f"Person#{track_id} has been within {max_dist:.1f}{unit_str} for {time_description}.",
                     detected=is_loitering,
                     timestamp=self.timer.time(),
                     metadata={
-                        'max_dist_px': max_dist,
-                        'min_spatial_threshold_px': self.min_spatial_threshold_px,
-                        'max_spatial_threshold_px': self.max_spatial_threshold_px,
+                        'max_dist': max_dist,
+                        'dist_unit': dist_unit,
+                        'min_spatial_threshold': min_thresh,
+                        'max_spatial_threshold': max_thresh,
                         'temporal_threshold_sec': self.temporal_threshold_sec,
                         'position_count': len(positions),
+                        'use_real_world_distances': self.use_real_world_distances
                     }
                 ))
         
@@ -81,8 +101,8 @@ class LoiteringDetector(BaseDetector):
         cutoff_frame = self.timer.frame - temporal_threshold_frames
         for track_id in self.position_history:
             self.position_history[track_id] = [
-                (frame, x, y) for (frame, x, y) in self.position_history[track_id]
-                if frame >= cutoff_frame
+                pos for pos in self.position_history[track_id]
+                if pos[0] >= cutoff_frame  # pos[0] is frame number
             ]
     
     def _update_position_history(self, tracked_objects: List[TrackedObject]):
@@ -91,18 +111,66 @@ class LoiteringDetector(BaseDetector):
             t,l,b,r = tracked_object["tlbr"]
             x = (l + r) / 2
             y = (t + b) / 2
-            self.position_history[track_id].append((self.timer.frame, x, y))
+            
+            # Get depth estimate if available
+            depth_est = None
+            if self.use_real_world_distances and self.depth_estimator:
+                depth_est = self.get_depth_estimate(tracked_object)
+            
+            self.position_history[track_id].append((self.timer.frame, x, y, depth_est))
     
-    def _calculate_max_distance(self,
-                         positions: List[tuple[int, float, float]]
-                        ) -> tuple[float, float, float]:
+    def _calculate_max_distance(self, track_id: int,
+                         positions: List[tuple]) -> tuple[float, float, float, str]:
+        """
+        Calculate maximum distance from center of positions
         
-        avg_x = sum(x for _, x, _ in positions) / len(positions)
-        avg_y = sum(y for _, _, y in positions) / len(positions)
-        
-        max_dist = 0
-        for _, x, y in positions:
-            dist = ((x - avg_x) ** 2 + (y - avg_y) ** 2) ** 0.5
-            if dist > max_dist: max_dist = dist
-        
-        return max_dist, avg_x, avg_y
+        Args:
+            track_id: Track ID for depth history lookup
+            positions: List of (frame, x, y, depth_est) tuples
+            
+        Returns:
+            (max_dist, avg_x, avg_y, unit_str)
+        """
+        if not positions:
+            return 0.0, 0.0, 0.0, "px"
+            
+        if self.use_real_world_distances and len(positions[0]) > 3:
+            # Use real-world coordinates
+            world_positions = []
+            pixel_positions = []
+            
+            for frame, x, y, depth_est in positions:
+                pixel_positions.append((x, y))
+                if depth_est and self.scale_normalizer:
+                    wx, wy = self.scale_normalizer.normalize_position((x, y), depth_est)
+                    world_positions.append((wx, wy))
+                else:
+                    # Fallback to pixel coordinates if no depth
+                    world_positions.append((x, y))
+            
+            # Calculate center in world coordinates
+            avg_wx = sum(wx for wx, wy in world_positions) / len(world_positions)
+            avg_wy = sum(wy for wx, wy in world_positions) / len(world_positions)
+            
+            # Calculate max distance in world coordinates
+            max_dist = 0
+            for wx, wy in world_positions:
+                dist = ((wx - avg_wx) ** 2 + (wy - avg_wy) ** 2) ** 0.5
+                max_dist = max(max_dist, dist)
+            
+            # Return pixel coordinates for overlay, world distance for logic
+            avg_px = sum(x for x, y in pixel_positions) / len(pixel_positions)
+            avg_py = sum(y for x, y in pixel_positions) / len(pixel_positions)
+            
+            return max_dist, avg_px, avg_py, "m"
+        else:
+            # Use pixel coordinates
+            avg_x = sum(x for _, x, y, _ in positions) / len(positions)
+            avg_y = sum(y for _, x, y, _ in positions) / len(positions)
+            
+            max_dist = 0
+            for _, x, y, _ in positions:
+                dist = ((x - avg_x) ** 2 + (y - avg_y) ** 2) ** 0.5
+                max_dist = max(max_dist, dist)
+            
+            return max_dist, avg_x, avg_y, "px"

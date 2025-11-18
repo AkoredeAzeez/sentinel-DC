@@ -296,7 +296,7 @@ def main():
         from live_inference import LiveGaitInference, GaitGallery
         gait_config = cfg.get('gait', {})
         checkpoint_path = gait_config.get('checkpoint_path', 'OpenGait/output/SkeletonGait-60000.pt')
-        config_path = gait_config.get('config_path', 'OpenGait/configs/skeletongait++/skeletongait++_CCPG.yaml')
+        config_path = gait_config.get('config_path', 'OpenGait/configs/skeletongait/skeletongait++_CCPG.yaml')
         # Pass as named args to avoid accidental argument order swap
         inferencer = LiveGaitInference(config_path=config_path, checkpoint_path=checkpoint_path)
         gallery = GaitGallery()
