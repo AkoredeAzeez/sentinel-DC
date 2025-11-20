@@ -15,22 +15,28 @@ torch.distributed.get_rank = lambda: 0
 torch.distributed.get_world_size = lambda: 1
 torch.distributed.is_initialized = lambda: True
 
-# OpenGait imports
+# Patch MessageManager to handle missing logger
+try:
+    # Import and patch the msg_manager module before any other OpenGait imports
+    import sys
+    import os
+    sys.path.insert(0, os.path.join('OpenGait', 'opengait', 'utils'))
+
+    # Import msg_manager and initialize the logger properly
+    import msg_manager
+
+    # Initialize the global msg_mgr with a logger for inference (no file logging)
+    if hasattr(msg_manager, 'msg_mgr') and not hasattr(msg_manager.msg_mgr, 'logger'):
+        # Call init_logger with dummy parameters for inference
+        msg_manager.msg_mgr.init_logger(save_path='output', log_to_file=False, log_iter=100)
+
+except Exception as e:
+    print(f"Warning: Could not patch MessageManager: {e}")
+
+# OpenGait imports (after patching)
 from opengait.modeling.models import SkeletonGaitPP
 from opengait.utils import config_loader
 from datasets.pretreatment_heatmap import GenerateHeatmapTransform, HeatmapAlignment
-
-# Patch MessageManager to handle missing logger
-try:
-    from opengait.utils.msg_manager import MessageManager
-    original_init = MessageManager.__init__
-    def patched_init(self, *args, **kwargs):
-        original_init(self, *args, **kwargs)
-        if not hasattr(self, 'logger') or self.logger is None:
-            self.logger = logging.getLogger(__name__)
-    MessageManager.__init__ = patched_init
-except Exception as e:
-    print(f"Warning: Could not patch MessageManager: {e}")
 
 class LiveGaitInference:
     def __init__(self, config_path='OpenGait/configs/skeletongait/skeletongait++_CCPG.yaml', checkpoint_path=None, seq_len=30, img_size=64):

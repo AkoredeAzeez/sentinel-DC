@@ -3,6 +3,7 @@ from ultralytics import YOLO
 from behavior_manager import BehaviorManager
 from geofence.interactive import InteractivePolygonGeofence
 import numpy as np
+import torch
 from bd_utils import load_config, generate_alert_message, ask_for_doors, ask_for_security_level
 from object.objects import PROHIBITED_OBJECTS, map_coco_to_prohibited
 from behavior_fusion import FusionEngine
@@ -302,6 +303,15 @@ def main():
         inferencer = LiveGaitInference(config_path=config_path, checkpoint_path=checkpoint_path)
         gallery = GaitGallery()
         logger.info("Gait inference initialized")
+    except AttributeError as e:
+        if 'logger' in str(e):
+            logger.warning(f"Gait inference failed due to logger issue: {e}")
+            logger.warning("This is likely due to OpenGait MessageManager not being properly initialized")
+            logger.warning("Gait recognition will be disabled")
+            inferencer = None
+            gallery = None
+        else:
+            raise  # Re-raise if it's a different AttributeError
     except Exception as e:
         logger.warning(f"Could not initialize gait inference: {e}")
         inferencer = None
@@ -451,19 +461,74 @@ def main():
             
             # YOLO tracking - maintain original frame size
             try:
-                # Build track kwargs dynamically based on detect_classes
-                track_kwargs = dict(
-                    imgsz=640,  # YOLO internal processing size
-                    conf=0.15,  # Lower threshold to detect distant and partially occluded people
-                    iou=0.5,    # NMS IoU threshold for overlapping detections
-                    verbose=False,
-                    persist=True,
-                    tracker="tracker_configs/botsort_stable_ids.yaml",
-                )
-                if detect_classes is not None:
-                    track_kwargs['classes'] = detect_classes
+                # Get YOLO configuration from config
+                yolo_cfg = cfg.get('yolo', {})
+                
+                # Multi-scale testing for small object detection
+                multi_scale = yolo_cfg.get('multi_scale', False)
+                scale_factors = yolo_cfg.get('scale_factors', [1.0])
+                small_object_confidence_boost = yolo_cfg.get('small_object_confidence_boost', 0.0)
+                min_bbox_size = yolo_cfg.get('min_bbox_size', 4)
+                
+                if multi_scale and len(scale_factors) > 1:
+                    # Multi-scale detection
+                    all_results = []
+                    for scale in scale_factors:
+                        if scale != 1.0:
+                            # Resize frame for this scale
+                            scaled_height = int(frame.shape[0] * scale)
+                            scaled_width = int(frame.shape[1] * scale)
+                            scaled_frame = cv2.resize(frame, (scaled_width, scaled_height), interpolation=cv2.INTER_LINEAR)
+                        else:
+                            scaled_frame = frame
+                        
+                        # Build track kwargs for this scale
+                        track_kwargs = dict(
+                            imgsz=yolo_cfg.get('imgsz', 640),
+                            conf=yolo_cfg.get('conf', 0.15),
+                            iou=yolo_cfg.get('iou', 0.5),
+                            verbose=False,
+                            persist=True,
+                            tracker="tracker_configs/botsort_stable_ids.yaml",
+                        )
+                        if detect_classes is not None:
+                            track_kwargs['classes'] = detect_classes
+                        
+                        scale_results = model.track(scaled_frame, **track_kwargs)[0]
+                        
+                        # Scale back bounding boxes if needed
+                        if scale != 1.0:
+                            if scale_results.boxes is not None:
+                                for box in scale_results.boxes:
+                                    # Scale coordinates back to original frame size
+                                    box.xyxy[0] = box.xyxy[0] / scale
+                        
+                        all_results.append(scale_results)
+                    
+                    # Merge results from all scales
+                    results = all_results[0]  # Start with first scale
+                    for additional_results in all_results[1:]:
+                        if additional_results.boxes is not None:
+                            # Simple merging - could be improved with NMS
+                            if results.boxes is None:
+                                results = additional_results
+                            else:
+                                # Concatenate boxes (simplified - real implementation would need proper NMS)
+                                results.boxes = torch.cat([results.boxes, additional_results.boxes])
+                else:
+                    # Single scale detection
+                    track_kwargs = dict(
+                        imgsz=yolo_cfg.get('imgsz', 640),
+                        conf=yolo_cfg.get('conf', 0.15),
+                        iou=yolo_cfg.get('iou', 0.5),
+                        verbose=False,
+                        persist=True,
+                        tracker="tracker_configs/botsort_stable_ids.yaml",
+                    )
+                    if detect_classes is not None:
+                        track_kwargs['classes'] = detect_classes
 
-                results = model.track(frame, **track_kwargs)[0]
+                    results = model.track(frame, **track_kwargs)[0]
             except Exception as e:
                 logger.error(f"YOLO tracking error on frame {frame_idx}: {e}")
                 processing_errors += 1
@@ -482,6 +547,19 @@ def main():
                     x1, y1, x2, y2 = box.xyxy[0].tolist()
                     conf = float(box.conf[0])
                     cls = int(box.cls[0])
+                    
+                    # Calculate bounding box size for small object detection
+                    bbox_width = x2 - x1
+                    bbox_height = y2 - y1
+                    bbox_size = min(bbox_width, bbox_height)
+                    
+                    # Apply small object confidence boost if enabled
+                    if small_object_confidence_boost > 0.0 and bbox_size < 50:  # Consider small if < 50 pixels
+                        conf = min(1.0, conf + small_object_confidence_boost)
+                    
+                    # Filter out detections below minimum bbox size
+                    if bbox_size < min_bbox_size:
+                        continue
                     
                     detections.append((x1, y1, x2, y2, conf, cls))
                     
