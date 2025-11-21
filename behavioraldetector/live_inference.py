@@ -15,25 +15,7 @@ torch.distributed.get_rank = lambda: 0
 torch.distributed.get_world_size = lambda: 1
 torch.distributed.is_initialized = lambda: True
 
-# Patch MessageManager to handle missing logger
-try:
-    # Import and patch the msg_manager module before any other OpenGait imports
-    import sys
-    import os
-    sys.path.insert(0, os.path.join('OpenGait', 'opengait', 'utils'))
-
-    # Import msg_manager and initialize the logger properly
-    import msg_manager
-
-    # Initialize the global msg_mgr with a logger for inference (no file logging)
-    if hasattr(msg_manager, 'msg_mgr') and not hasattr(msg_manager.msg_mgr, 'logger'):
-        # Call init_logger with dummy parameters for inference
-        msg_manager.msg_mgr.init_logger(save_path='output', log_to_file=False, log_iter=100)
-
-except Exception as e:
-    print(f"Warning: Could not patch MessageManager: {e}")
-
-# OpenGait imports (after patching)
+# OpenGait imports
 from opengait.modeling.models import SkeletonGaitPP
 from opengait.utils import config_loader
 from datasets.pretreatment_heatmap import GenerateHeatmapTransform, HeatmapAlignment
@@ -60,8 +42,27 @@ class LiveGaitInference:
         with open(config_path, 'r', encoding='utf-8', errors='ignore') as f:
             self.cfgs = yaml.safe_load(f)
         
-        # Load model
-        self.model = SkeletonGaitPP(self.cfgs, training=False)
+        # For inference-only usage, we don't need dataset loaders
+        # Temporarily disable test loader creation by modifying config
+        if 'evaluator_cfg' in self.cfgs:
+            # Remove evaluator config to prevent test loader creation
+            self.cfgs.pop('evaluator_cfg', None)
+        
+        # Load model (without dataset loaders for inference)
+        try:
+            self.model = SkeletonGaitPP(self.cfgs, training=False)
+        except Exception as e:
+            if 'dataset' in str(e).lower() or 'json' in str(e).lower():
+                # Try with minimal config that avoids dataset loading
+                minimal_cfgs = {
+                    'model_cfg': self.cfgs.get('model_cfg', {}),
+                    'trainer_cfg': {'enable_float16': False},
+                    'evaluator_cfg': {'enable_float16': False}
+                }
+                self.model = SkeletonGaitPP(minimal_cfgs, training=False)
+            else:
+                raise
+        
         if checkpoint_path:
             self.model.load_state_dict(torch.load(checkpoint_path, map_location='cpu'))
         self.model.eval()
