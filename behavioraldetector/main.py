@@ -499,9 +499,8 @@ def main():
                         # Scale back bounding boxes if needed
                         if scale != 1.0:
                             if scale_results.boxes is not None:
-                                for box in scale_results.boxes:
-                                    # Scale coordinates back to original frame size
-                                    box.xyxy[0] = box.xyxy[0] / scale
+                                scale_results.boxes.data = scale_results.boxes.data.clone()
+                                scale_results.boxes.data[:, :4] = scale_results.boxes.data[:, :4] / scale
                         
                         all_results.append(scale_results)
                     
@@ -509,12 +508,15 @@ def main():
                     results = all_results[0]  # Start with first scale
                     for additional_results in all_results[1:]:
                         if additional_results.boxes is not None:
-                            # Simple merging - could be improved with NMS
                             if results.boxes is None:
                                 results = additional_results
                             else:
                                 # Concatenate boxes (simplified - real implementation would need proper NMS)
-                                results.boxes = torch.cat([results.boxes, additional_results.boxes])
+                                results.boxes.data = torch.cat([results.boxes.data, additional_results.boxes.data])
+                    
+                    # Clone to avoid any InferenceMode issues
+                    if results.boxes is not None:
+                        results.boxes.data = results.boxes.data.clone()
                 else:
                     # Single scale detection
                     track_kwargs = dict(
@@ -905,7 +907,8 @@ def main():
                     event_type = e.get('type')
                     added = bm.add_active_alert((msg, track_ids), event_type)
                     if added:
-                        print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
+                        # print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
+                        pass
             
             # Remove alerts for tracks no longer in frame
             current_ids = {obj['track_id'] for obj in tracked}
@@ -915,18 +918,18 @@ def main():
             current_msgs = [a.get('msg') if isinstance(a, dict) else (a[0] if isinstance(a, (list, tuple)) else str(a)) for a in bm.active_alerts]
             if current_msgs != last_printed_alerts:
                 # Summary line
-                if current_msgs:
-                    print(f"[FRAME {frame_idx}] ACTIVE ALERTS ({len(current_msgs)}): {current_msgs[0]}")
-                else:
-                    print(f"[FRAME {frame_idx}] ACTIVE ALERTS: none")
+                # if current_msgs:
+                #     print(f"[FRAME {frame_idx}] ACTIVE ALERTS ({len(current_msgs)}): {current_msgs[0]}")
+                # else:
+                #     print(f"[FRAME {frame_idx}] ACTIVE ALERTS: none")
 
                 # Print added and removed notifications
-                added = [m for m in current_msgs if m not in last_printed_alerts]
-                removed = [m for m in last_printed_alerts if m not in current_msgs]
-                for m in added:
-                    print(f"[FRAME {frame_idx}] [ALERT ADDED] {m}")
-                for m in removed:
-                    print(f"[FRAME {frame_idx}] [ALERT REMOVED] {m}")
+                # added = [m for m in current_msgs if m not in last_printed_alerts]
+                # removed = [m for m in last_printed_alerts if m not in current_msgs]
+                # for m in added:
+                #     print(f"[FRAME {frame_idx}] [ALERT ADDED] {m}")
+                # for m in removed:
+                #     print(f"[FRAME {frame_idx}] [ALERT REMOVED] {m}"))
 
                 last_printed_alerts = list(current_msgs)
             
@@ -955,46 +958,46 @@ def main():
                        (10, status_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
             status_y += 25
             
-            # Active alerts (concise on-screen display)
-            # Show only alert type and primary ID(s) on the frame. Full message is logged to terminal.
-            alert_y = 100
-            for alert in bm.active_alerts:
-                # alert is expected to be dict: { 'msg': str, 'track_ids': [...], 'type': event_type }
-                event_type = (alert.get('type') or 'ALERT').upper().replace('_', ' ')
-                track_ids = alert.get('track_ids', []) if isinstance(alert, dict) else []
+            # # Active alerts (concise on-screen display)
+            # # Show only alert type and primary ID(s) on the frame. Full message is logged to terminal.
+            # alert_y = 100
+            # for alert in bm.active_alerts:
+            #     # alert is expected to be dict: { 'msg': str, 'track_ids': [...], 'type': event_type }
+            #     event_type = (alert.get('type') or 'ALERT').upper().replace('_', ' ')
+            #     track_ids = alert.get('track_ids', []) if isinstance(alert, dict) else []
 
-                if track_ids:
-                    if len(track_ids) == 1:
-                        display_msg = f"{event_type}: ID {track_ids[0]}"
-                    else:
-                        # show up to three IDs to keep overlay compact
-                        display_msg = f"{event_type}: IDs {', '.join(str(t) for t in track_ids[:3])}"
-                else:
-                    display_msg = f"{event_type}"
+            #     if track_ids:
+            #         if len(track_ids) == 1:
+            #             display_msg = f"{event_type}: ID {track_ids[0]}"
+            #         else:
+            #             # show up to three IDs to keep overlay compact
+            #             display_msg = f"{event_type}: IDs {', '.join(str(t) for t in track_ids[:3])}"
+            #     else:
+            #         display_msg = f"{event_type}"
 
-                # Draw concise alert text
-                try:
-                    cv2.putText(frame, display_msg, (10, alert_y),
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
-                except Exception:
-                    try:
-                        cv2.putText(frame, display_msg, (10, alert_y),
-                                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 1)
-                    except Exception:
-                        pass
+            #     # Draw concise alert text
+            #     try:
+            #         cv2.putText(frame, display_msg, (10, alert_y),
+            #                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
+            #     except Exception:
+            #         try:
+            #             cv2.putText(frame, display_msg, (10, alert_y),
+            #                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 1)
+            #         except Exception:
+            #             pass
 
-                alert_y += 36
+            #     alert_y += 36
 
-                # Limit number of displayed alerts to prevent screen overflow
-                if alert_y > frame_height - 50:
-                    remaining = len(bm.active_alerts) - ((alert_y - 100) // 36)
-                    if remaining > 0:
-                        try:
-                            cv2.putText(frame, f"... and {remaining} more alerts",
-                                       (10, alert_y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 1)
-                        except Exception:
-                            pass
-                    break
+            #     # Limit number of displayed alerts to prevent screen overflow
+            #     if alert_y > frame_height - 50:
+            #         remaining = len(bm.active_alerts) - ((alert_y - 100) // 36)
+            #         if remaining > 0:
+            #             try:
+            #                 cv2.putText(frame, f"... and {remaining} more alerts",
+            #                            (10, alert_y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 1)
+            #             except Exception:
+            #                 pass
+            #         break
             
             if cfg.get('debug_overlay'):
                 for detector in bm.detectors:

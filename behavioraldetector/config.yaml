@@ -67,17 +67,17 @@ depth:
     motorcycle: 1.0
     truck: 3.0
     bus: 3.5
-yolo_weights: yolo11x.pt
+yolo_weights: yolov8m.pt
 yolo:
   # Model configuration for improved small object detection
-  model_path: yolo11x.pt
+  model_path: yolov8m.pt
   imgsz: 1280  # Higher resolution for small object detection (from paper)
   conf: 0.15   # Lower confidence threshold for small/distant objects
   iou: 0.45    # IoU threshold
   max_det: 1000  # Maximum detections per image
   
   # Multi-scale testing for better small object detection
-  multi_scale: true
+  multi_scale: false
   scale_factors: [0.5, 0.75, 1.0, 1.25, 1.5]  # Test at multiple scales
   
   # Small object detection enhancements

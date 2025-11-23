@@ -69,22 +69,23 @@ class ClusteringDetector(BaseDetector):
         # Scaler for feature normalization
         self.scaler = StandardScaler()
 
+        # Current clusters for visualization
+        self.current_clusters = []
+
         print(f"ClusteringDetector initialized with algorithms: {self.algorithms}")
 
         # Debug overlay
         self.last_detection_messages = deque(maxlen=10)
+        self.active_clusters = []  # Store cluster info for drawing circles
 
         def debug_overlay(frame):
             try:
                 import cv2
-                y = 100
-                for desc, ts in list(self.last_detection_messages):
-                    if self.timer.time() - ts > 10.0:
-                        continue
-                    display_msg = desc if len(desc) <= 80 else desc[:77] + '...'
-                    cv2.putText(frame, display_msg, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.7, (0, 0, 255), 2)
-                    y += 28
+                for pattern in self.current_clusters:
+                    center = pattern.get('center')
+                    radius = pattern.get('radius')
+                    if center and radius:
+                        cv2.circle(frame, center, radius, (255, 0, 255), 3)  # Magenta circle
             except Exception:
                 pass
 
@@ -565,6 +566,20 @@ class ClusteringDetector(BaseDetector):
         # Detect behavioral patterns
         patterns = self._detect_behavioral_patterns(clustering_results, track_ids)
 
+        # Calculate cluster visualization info
+        self.current_clusters = []
+        positions = {obj['track_id']: self.center_from_tlbr(obj['tlbr']) for obj in tracked_objects if 'track_id' in obj and 'tlbr' in obj}
+        for pattern in patterns:
+            pos_list = [positions[tid] for tid in pattern['tracks'] if tid in positions]
+            if pos_list:
+                centers = np.array(pos_list)
+                center = np.mean(centers, axis=0)
+                distances = np.linalg.norm(centers - center, axis=1)
+                radius = np.max(distances) + 50  # padding
+                pattern['center'] = (int(center[0]), int(center[1]))
+                pattern['radius'] = int(radius)
+                self.current_clusters.append(pattern)
+
         # Create detection events
         detections = self._create_detection_events(patterns)
 
@@ -597,3 +612,4 @@ class ClusteringDetector(BaseDetector):
         self.cluster_cache.clear()
         self.anomaly_scores.clear()
         self.last_detection_messages.clear()
+        self.current_clusters.clear()
