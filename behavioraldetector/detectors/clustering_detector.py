@@ -1,615 +1,507 @@
-"""
-Clustering Detection Module
-Implements multiple clustering algorithms for behavior pattern detection
-Based on UEBA clustering methodologies from literature
-Compatible with BaseDetector architecture
-"""
-
 import numpy as np
-import pandas as pd
 from collections import defaultdict, deque
 from typing import List, Dict, Tuple, Optional
-from sklearn.cluster import KMeans, DBSCAN, AgglomerativeClustering
-from sklearn.mixture import GaussianMixture
-from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import silhouette_score
-import warnings
-warnings.filterwarnings('ignore')
 
 from .base_detector import BaseDetector, DetectionEvent, EventType, TrackedObject
 from .timer import Timer
 
+
 class ClusteringDetector(BaseDetector):
-    """Detects behavioral clustering patterns using multiple algorithms"""
-
     def __init__(self, config: Dict, timer: Timer, frame_width: int = 640, frame_height: int = 480):
-        """
-        Initialize ClusteringDetector with multiple algorithms
-
-        Args:
-            config: Configuration dictionary with clustering parameters
-            timer: Timer object for time calculations
-            frame_width: Width of the video frame
-            frame_height: Height of the video frame
-        """
         super().__init__(config, timer)
-
-        # Frame dimensions
+        
         self.frame_width = frame_width
         self.frame_height = frame_height
-
-        # Get clustering-specific config
-        clustering_config = self.config
-
-        # Algorithm selection and parameters
-        self.algorithms = clustering_config.get('algorithms', ['kmeans', 'dbscan', 'gmm'])
-        self.n_clusters_range = clustering_config.get('n_clusters_range', [2, 3, 4, 5])
-        self.dbscan_eps = clustering_config.get('dbscan_eps', 0.5)
-        self.dbscan_min_samples = clustering_config.get('dbscan_min_samples', 3)
-        self.gmm_max_components = clustering_config.get('gmm_max_components', 5)
-
-        # Behavioral feature extraction parameters
-        self.feature_window = clustering_config.get('feature_window', 30)  # frames
-        self.velocity_threshold = clustering_config.get('velocity_threshold', 50)  # px/frame
-        self.direction_change_threshold = clustering_config.get('direction_change_threshold', 45)  # degrees
         
-        # Depth-invariant features
-        self.use_distance_invariant = clustering_config.get('use_distance_invariant', self.depth_enabled)
-
-        # Detection thresholds
+        # Clustering config
+        clustering_config = self.config.get('clustering', {})
+        
+        # Core parameters
         self.min_cluster_size = clustering_config.get('min_cluster_size', 3)
-        self.silhouette_threshold = clustering_config.get('silhouette_threshold', 0.3)
+        self.velocity_window = clustering_config.get('velocity_window', 10)  # frames for velocity calc
+        self.velocity_sync_threshold = clustering_config.get('velocity_sync_threshold', 0.3)  # normalized difference
         self.confidence_threshold = clustering_config.get('confidence_threshold', 0.6)
-
-        # State tracking
-        self.track_histories = defaultdict(lambda: deque(maxlen=self.feature_window))
-        self.cluster_cache = {}  # Cache recent clustering results
-        self.anomaly_scores = defaultdict(float)
-
-        # Scaler for feature normalization
-        self.scaler = StandardScaler()
-
-        # Current clusters for visualization
-        self.current_clusters = []
-
-        print(f"ClusteringDetector initialized with algorithms: {self.algorithms}")
-
+        self.side_overlap_threshold = clustering_config.get('side_overlap_threshold', 0.6)  # 60% of height
+        
+        # Reference dimensions for pose-based calibration (in pixels)
+        self.reference_shoulder_width = clustering_config.get('reference_shoulder_width', 60)
+        self.reference_bbox_height = clustering_config.get('reference_bbox_height', 120)
+        
+        # Pose keypoint pairs for distance calculation
+        self.shoulder_indices = (5, 6)  # Left shoulder, right shoulder (COCO format)
+        self.hip_indices = (11, 12)     # Left hip, right hip
+        
+        # Track state
+        self.track_histories = defaultdict(lambda: deque(maxlen=self.velocity_window))
+        
+        # Persistent cluster tracking
+        self.active_clusters = {}  # cluster_id -> {core_track_id, track_ids, center, radius, ...}
+        self.next_cluster_id = 0
+        
+        print(f"ClusteringDetector initialized (min_cluster_size={self.min_cluster_size})")
+        
         # Debug overlay
-        self.last_detection_messages = deque(maxlen=10)
-        self.active_clusters = []  # Store cluster info for drawing circles
-
         def debug_overlay(frame):
             try:
                 import cv2
-                for pattern in self.current_clusters:
-                    center = pattern.get('center')
-                    radius = pattern.get('radius')
+                for cluster_id, cluster_info in self.active_clusters.items():
+                    center = cluster_info.get('center')
+                    radius = cluster_info.get('radius')
+                    size = len(cluster_info.get('track_ids', []))
+                    
                     if center and radius:
-                        cv2.circle(frame, center, radius, (255, 0, 255), 3)  # Magenta circle
+                        color = (0, 255, 255)  # Cyan
+                        cv2.circle(frame, center, radius, color, 3)
+                        cv2.putText(frame, f"Cluster {cluster_id}:{size}", 
+                                  (center[0] - radius//2, center[1] - radius - 10),
+                                  cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
             except Exception:
                 pass
-
+        
         self.debug_overlay = debug_overlay
     
-    def _extract_behavioral_features(self, tracked_objects: List[TrackedObject]) -> Tuple[np.ndarray, List[int]]:
-        """
-        Extract behavioral features from tracked objects for clustering
-
-        Args:
-            tracked_objects: List of tracked objects
-
-        Returns:
-            Tuple of (feature_matrix, track_ids)
-        """
-        features = []
-        track_ids = []
-
-        for obj in tracked_objects:
-            track_id = obj.get('track_id')
-            if track_id is None:
-                continue
-
-            # Update track history
-            tlbr = obj.get('tlbr')
-            if tlbr is None:
-                continue
-
-            cx, cy = self.center_from_tlbr(tlbr)
-            timestamp = self.timer.time()
-            self.track_histories[track_id].append((cx, cy, timestamp))
-
-            # Need at least 2 points for velocity/direction
-            if len(self.track_histories[track_id]) < 2:
-                continue
-
-            # Extract features based on mode
-            if self.use_distance_invariant and self.distance_invariant_features:
-                feature_vector = self._compute_distance_invariant_features(track_id, obj)
-            else:
-                feature_vector = self._compute_pixel_features(track_id)
-                
-            if feature_vector is not None:
-                features.append(feature_vector)
-                track_ids.append(track_id)
-
-        if not features:
-            return np.array([]), []
-
-        return np.array(features), track_ids
-
-    def _compute_pixel_features(self, track_id: int) -> Optional[np.ndarray]:
-        """
-        Compute pixel-based feature vector for a track (legacy method)
-
-        Args:
-            track_id: Track identifier
-
-        Returns:
-            Feature vector or None if insufficient data
-        """
-        history = list(self.track_histories[track_id])
-        if len(history) < 3:
+    def _extract_pose_distance(self, keypoints: List, idx1: int, idx2: int) -> Optional[float]:
+        """Extract distance between two keypoints if both are valid"""
+        if not keypoints or len(keypoints) <= max(idx1, idx2):
             return None
-
-        # Position features
-        positions = np.array([(x, y) for x, y, _ in history])
-        center = np.mean(positions, axis=0)
-
-        # Velocity features
+        
+        kp1, kp2 = keypoints[idx1], keypoints[idx2]
+        if kp1 is None or kp2 is None:
+            return None
+        
+        # Keypoints format: (x, y) or (x, y, confidence)
+        if len(kp1) < 2 or len(kp2) < 2:
+            return None
+        
+        # Check confidence if available
+        if len(kp1) > 2 and kp1[2] < 0.3:
+            return None
+        if len(kp2) > 2 and kp2[2] < 0.3:
+            return None
+        
+        return np.sqrt((kp2[0] - kp1[0])**2 + (kp2[1] - kp1[1])**2)
+    
+    def _calibrate_clustering_distance(self, tracked_objects: List[TrackedObject]) -> float:
+        """
+        Calibrate the clustering distance threshold based on bbox sizes and pose data.
+        Returns the minimum distance (in pixels) that defines clustering proximity.
+        """
+        bbox_widths = []
+        bbox_heights = []
+        shoulder_widths = []
+        
+        for obj in tracked_objects:
+            # Extract bbox dimensions
+            tlbr = obj.get('tlbr')
+            if tlbr:
+                width = tlbr[2] - tlbr[0]
+                height = tlbr[3] - tlbr[1]
+                bbox_widths.append(width)
+                bbox_heights.append(height)
+            
+            # Extract pose-based measurements
+            keypoints = obj.get('keypoints')
+            if keypoints:
+                shoulder_dist = self._extract_pose_distance(keypoints, *self.shoulder_indices)
+                if shoulder_dist:
+                    shoulder_widths.append(shoulder_dist)
+        
+        # Default fallback
+        default_distance = self.reference_bbox_height * 0.5
+        
+        if not bbox_widths and not shoulder_widths:
+            return default_distance
+        
+        # Calculate scale factor from bbox data
+        if bbox_heights:
+            avg_height = np.mean(bbox_heights)
+            scale_factor = avg_height / self.reference_bbox_height
+        else:
+            scale_factor = 1.0
+        
+        # Refine with pose data if available
+        if shoulder_widths:
+            avg_shoulder = np.mean(shoulder_widths)
+            pose_scale = avg_shoulder / self.reference_shoulder_width
+            # Average bbox and pose scaling
+            scale_factor = (scale_factor + pose_scale) / 2.0
+        
+        # Calculate average bbox width for proximity threshold
+        if bbox_widths:
+            avg_width = np.mean(bbox_widths)
+            # Clustering distance = half of average bbox width (scaled)
+            clustering_distance = avg_width * 0.5 * scale_factor
+        else:
+            clustering_distance = default_distance * scale_factor
+        
+        # Clamp to reasonable bounds
+        return max(20, min(200, clustering_distance))
+    
+    def _check_side_overlap(self, tlbr1: Tuple, tlbr2: Tuple) -> bool:
+        """
+        Check if two bboxes have significant SIDE overlap (not top/bottom).
+        Overlap must be at least 40% of the height to count.
+        """
+        x1_min, y1_min, x1_max, y1_max = tlbr1
+        x2_min, y2_min, x2_max, y2_max = tlbr2
+        
+        # Check if there's horizontal overlap (side-by-side)
+        x_overlap = not (x1_max < x2_min or x2_max < x1_min)
+        if not x_overlap:
+            return False
+        
+        # Calculate vertical overlap
+        y_overlap_start = max(y1_min, y2_min)
+        y_overlap_end = min(y1_max, y2_max)
+        
+        if y_overlap_end <= y_overlap_start:
+            return False  # No vertical overlap
+        
+        overlap_height = y_overlap_end - y_overlap_start
+        
+        # Calculate heights
+        height1 = y1_max - y1_min
+        height2 = y2_max - y2_min
+        
+        # Check if overlap is at least 40% of BOTH heights
+        overlap_ratio1 = overlap_height / height1 if height1 > 0 else 0
+        overlap_ratio2 = overlap_height / height2 if height2 > 0 else 0
+        
+        # Both must have at least 40% overlap
+        return (overlap_ratio1 >= self.side_overlap_threshold and 
+                overlap_ratio2 >= self.side_overlap_threshold)
+    
+    def _calculate_velocity(self, track_id: int) -> Optional[float]:
+        """Calculate average velocity magnitude for a track"""
+        history = list(self.track_histories[track_id])
+        if len(history) < 2:
+            return None
+        
         velocities = []
         for i in range(1, len(history)):
             dx = history[i][0] - history[i-1][0]
             dy = history[i][1] - history[i-1][1]
             dt = history[i][2] - history[i-1][2]
-            if dt > 0:
-                vx, vy = dx/dt, dy/dt
-                speed = np.sqrt(vx**2 + vy**2)
-                velocities.append((vx, vy, speed))
-
-        if not velocities:
-            return None
-
-        vel_array = np.array(velocities)
-        avg_velocity = np.mean(vel_array[:, :2], axis=0)
-        avg_speed = np.mean(vel_array[:, 2])
-        max_speed = np.max(vel_array[:, 2])
-        speed_variance = np.var(vel_array[:, 2])
-
-        # Direction change features
-        directions = []
-        for i in range(len(vel_array)):
-            vx, vy = vel_array[i, :2]
-            direction = np.arctan2(vy, vx) * 180 / np.pi
-            directions.append(direction)
-
-        direction_changes = []
-        for i in range(1, len(directions)):
-            change = abs(directions[i] - directions[i-1])
-            direction_changes.append(min(change, 360 - change))
-
-        avg_direction_change = np.mean(direction_changes) if direction_changes else 0
-        max_direction_change = np.max(direction_changes) if direction_changes else 0
-
-        # Spatial features
-        spread_x = np.max(positions[:, 0]) - np.min(positions[:, 0])
-        spread_y = np.max(positions[:, 1]) - np.min(positions[:, 1])
-        area_covered = spread_x * spread_y
-
-        # Combine features
-        feature_vector = np.array([
-            center[0], center[1],  # position
-            avg_velocity[0], avg_velocity[1],  # velocity components
-            avg_speed, max_speed, speed_variance,  # speed features
-            avg_direction_change, max_direction_change,  # direction features
-            spread_x, spread_y, area_covered  # spatial features
-        ])
-
-        return feature_vector
-    
-    def _compute_distance_invariant_features(self, track_id: int, tracked_object: TrackedObject) -> Optional[np.ndarray]:
-        """
-        Compute distance-invariant feature vector for a track
-
-        Args:
-            track_id: Track identifier
-            tracked_object: Current tracked object with bbox and pose info
-
-        Returns:
-            Feature vector or None if insufficient data
-        """
-        if not self.distance_invariant_features:
-            return None
             
-        history = list(self.track_histories[track_id])
-        if len(history) < 3:
-            return None
-
-        # Prepare bbox history (we need bbox for each position in history)
-        # For now, use current bbox as approximation - in practice you'd store bbox history
-        bbox_history = [tracked_object.get('tlbr', (0, 0, 10, 10))] * len(history)
+            if dt > 0:
+                speed = np.sqrt(dx**2 + dy**2) / dt
+                velocities.append(speed)
         
-        # Get pose keypoints if available (from pose detector integration)
-        pose_history = None
-        if hasattr(tracked_object, 'keypoints') and tracked_object.keypoints is not None:
-            pose_history = [tracked_object.keypoints] * len(history)
-        
-        # Get object class for depth estimation
-        obj_class = tracked_object.get('cls', 0)
-        class_name = 'person' if obj_class == 0 else f'class_{obj_class}'
-        
-        # Extract distance-invariant features
-        feature_vector = self.distance_invariant_features.extract_features(
-            history, bbox_history, pose_history, class_name
-        )
-        
-        return feature_vector
+        return np.mean(velocities) if velocities else None
     
-    def _apply_clustering_algorithms(self, features: np.ndarray) -> Dict[str, Dict]:
-        """
-        Apply multiple clustering algorithms to the feature data
-
-        Args:
-            features: Feature matrix
-
-        Returns:
-            Dictionary of algorithm results
-        """
-        if len(features) < 2:
-            return {}
-
-        # Normalize features
-        features_scaled = self.scaler.fit_transform(features)
-
-        results = {}
-
-        # K-means clustering
-        if 'kmeans' in self.algorithms:
-            kmeans_results = self._apply_kmeans(features_scaled)
-            if kmeans_results:
-                results['kmeans'] = kmeans_results
-
-        # DBSCAN clustering
-        if 'dbscan' in self.algorithms:
-            dbscan_results = self._apply_dbscan(features_scaled)
-            if dbscan_results:
-                results['dbscan'] = dbscan_results
-
-        # Gaussian Mixture Model
-        if 'gmm' in self.algorithms:
-            gmm_results = self._apply_gmm(features_scaled)
-            if gmm_results:
-                results['gmm'] = gmm_results
-
-        # Hierarchical clustering (BIRCH-like approach)
-        if 'hierarchical' in self.algorithms:
-            hierarchical_results = self._apply_hierarchical(features_scaled)
-            if hierarchical_results:
-                results['hierarchical'] = hierarchical_results
-
-        return results
-
-    def _apply_kmeans(self, features: np.ndarray) -> Optional[Dict]:
-        """Apply K-means clustering with optimal k selection"""
-        best_score = -1
-        best_labels = None
-        best_k = 2
-
-        for k in self.n_clusters_range:
-            if k >= len(features):
-                continue
-
-            try:
-                kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
-                labels = kmeans.fit_predict(features)
-
-                # Calculate silhouette score
-                if len(set(labels)) > 1:
-                    score = silhouette_score(features, labels)
-                    if score > best_score:
-                        best_score = score
-                        best_labels = labels
-                        best_k = k
-            except Exception:
-                continue
-
-        if best_labels is not None and best_score > self.silhouette_threshold:
-            return {
-                'labels': best_labels,
-                'n_clusters': best_k,
-                'silhouette_score': best_score,
-                'algorithm': 'kmeans'
-            }
-
-        return None
-
-    def _apply_dbscan(self, features: np.ndarray) -> Optional[Dict]:
-        """Apply DBSCAN clustering"""
-        try:
-            dbscan = DBSCAN(eps=self.dbscan_eps, min_samples=self.dbscan_min_samples)
-            labels = dbscan.fit_predict(features)
-
-            # Count clusters (excluding noise labeled as -1)
-            n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
-
-            if n_clusters > 0:
-                # Calculate silhouette score for non-noise points
-                valid_labels = labels[labels != -1]
-                if len(set(valid_labels)) > 1:
-                    score = silhouette_score(features[labels != -1], valid_labels)
-                else:
-                    score = 0.0
-
-                return {
-                    'labels': labels,
-                    'n_clusters': n_clusters,
-                    'silhouette_score': score,
-                    'algorithm': 'dbscan',
-                    'noise_points': np.sum(labels == -1)
-                }
-        except Exception:
-            pass
-
-        return None
-
-    def _apply_gmm(self, features: np.ndarray) -> Optional[Dict]:
-        """Apply Gaussian Mixture Model clustering"""
-        best_score = -1
-        best_labels = None
-        best_n = 2
-
-        for n in range(2, min(self.gmm_max_components + 1, len(features))):
-            try:
-                gmm = GaussianMixture(n_components=n, random_state=42)
-                labels = gmm.fit_predict(features)
-
-                # Calculate silhouette score
-                if len(set(labels)) > 1:
-                    score = silhouette_score(features, labels)
-                    if score > best_score:
-                        best_score = score
-                        best_labels = labels
-                        best_n = n
-            except Exception:
-                continue
-
-        if best_labels is not None and best_score > self.silhouette_threshold:
-            return {
-                'labels': best_labels,
-                'n_clusters': best_n,
-                'silhouette_score': best_score,
-                'algorithm': 'gmm'
-            }
-
-        return None
-
-    def _apply_hierarchical(self, features: np.ndarray) -> Optional[Dict]:
-        """Apply hierarchical clustering (agglomerative)"""
-        best_score = -1
-        best_labels = None
-        best_k = 2
-
-        for k in self.n_clusters_range:
-            if k >= len(features):
-                continue
-
-            try:
-                hierarchical = AgglomerativeClustering(n_clusters=k)
-                labels = hierarchical.fit_predict(features)
-
-                # Calculate silhouette score
-                if len(set(labels)) > 1:
-                    score = silhouette_score(features, labels)
-                    if score > best_score:
-                        best_score = score
-                        best_labels = labels
-                        best_k = k
-            except Exception:
-                continue
-
-        if best_labels is not None and best_score > self.silhouette_threshold:
-            return {
-                'labels': best_labels,
-                'n_clusters': best_k,
-                'silhouette_score': best_score,
-                'algorithm': 'hierarchical'
-            }
-
-        return None
+    def _check_velocity_sync(self, track_ids: List[int]) -> bool:
+        """Check if tracks have synchronized velocities (moving together or stationary together)"""
+        velocities = []
+        
+        for tid in track_ids:
+            vel = self._calculate_velocity(tid)
+            if vel is not None:
+                velocities.append(vel)
+        
+        if len(velocities) < 2:
+            return True  # Not enough data, assume synchronized
+        
+        # Calculate normalized velocity variance
+        mean_vel = np.mean(velocities)
+        if mean_vel < 1.0:  # Very low velocity - consider as stationary
+            return max(velocities) < 5.0  # All must be nearly stationary
+        
+        # For moving groups, check relative variance
+        std_vel = np.std(velocities)
+        normalized_variance = std_vel / (mean_vel + 1e-6)
+        
+        return normalized_variance < self.velocity_sync_threshold
     
-    def _detect_behavioral_patterns(self, clustering_results: Dict[str, Dict],
-                                  track_ids: List[int]) -> List[Dict]:
+    def _find_new_clusters(self, tracked_objects: List[TrackedObject], 
+                          clustering_distance: float) -> List[List[int]]:
         """
-        Detect behavioral patterns from clustering results
-
-        Args:
-            clustering_results: Results from clustering algorithms
-            track_ids: List of track IDs corresponding to features
-
-        Returns:
-            List of detected pattern dictionaries
+        Find clusters using criteria:
+        1. Side bbox overlap (40%+ height) or proximity within clustering_distance
+        2. Velocity synchronization
+        3. Minimum cluster size
         """
-        patterns = []
-
-        for algorithm, result in clustering_results.items():
-            labels = result['labels']
-            n_clusters = result['n_clusters']
-            score = result['silhouette_score']
-
-            # Group tracks by cluster
-            clusters = defaultdict(list)
-            for i, label in enumerate(labels):
-                if label != -1:  # Exclude noise points for DBSCAN
-                    clusters[label].append(track_ids[i])
-
-            # Analyze each cluster
-            for cluster_id, cluster_tracks in clusters.items():
-                if len(cluster_tracks) < self.min_cluster_size:
-                    continue
-
-                # Calculate cluster confidence
-                confidence = min(0.95, score * 0.8 + (len(cluster_tracks) / len(track_ids)) * 0.2)
-
-                if confidence < self.confidence_threshold:
-                    continue
-
-                # Determine pattern type based on algorithm and characteristics
-                pattern_type = self._classify_pattern(algorithm, cluster_tracks, result)
-
-                pattern = {
-                    'algorithm': algorithm,
-                    'cluster_id': cluster_id,
-                    'tracks': cluster_tracks,
-                    'size': len(cluster_tracks),
-                    'confidence': confidence,
-                    'pattern_type': pattern_type,
-                    'silhouette_score': score,
-                    'metadata': result
-                }
-
-                patterns.append(pattern)
-
-        return patterns
-
-    def _classify_pattern(self, algorithm: str, cluster_tracks: List[int], result: Dict) -> str:
-        """
-        Classify the type of behavioral pattern detected
-
-        Args:
-            algorithm: Clustering algorithm used
-            cluster_tracks: Tracks in the cluster
-            result: Clustering result details
-
-        Returns:
-            Pattern type description
-        """
-        size = len(cluster_tracks)
-
-        if algorithm == 'dbscan':
-            return f"Density-based cluster ({size} tracks)"
-        elif algorithm == 'kmeans':
-            return f"Partition-based cluster ({size} tracks, k={result['n_clusters']})"
-        elif algorithm == 'gmm':
-            return f"Probabilistic cluster ({size} tracks, components={result['n_clusters']})"
-        elif algorithm == 'hierarchical':
-            return f"Hierarchical cluster ({size} tracks, k={result['n_clusters']})"
+        if len(tracked_objects) < self.min_cluster_size:
+            return []
+        
+        # Build adjacency based on spatial proximity
+        track_ids = []
+        positions = []
+        bboxes = []
+        
+        for obj in tracked_objects:
+            track_id = obj.get('track_id')
+            tlbr = obj.get('tlbr')
+            
+            if track_id is None or tlbr is None:
+                continue
+            
+            track_ids.append(track_id)
+            cx, cy = self.center_from_tlbr(tlbr)
+            positions.append((cx, cy))
+            bboxes.append(tlbr)
+        
+        if len(track_ids) < self.min_cluster_size:
+            return []
+        
+        n = len(track_ids)
+        adjacency = np.zeros((n, n), dtype=bool)
+        
+        # Check pairwise proximity and side overlap
+        for i in range(n):
+            for j in range(i + 1, n):
+                # Check significant side overlap (40%+ height)
+                side_overlap = self._check_side_overlap(bboxes[i], bboxes[j])
+                
+                # Check center distance
+                dist = np.sqrt((positions[i][0] - positions[j][0])**2 + 
+                             (positions[i][1] - positions[j][1])**2)
+                proximity = dist <= clustering_distance
+                
+                # Connect if side overlap OR proximity
+                if side_overlap or proximity:
+                    adjacency[i, j] = True
+                    adjacency[j, i] = True
+        
+        # Find connected components (clusters)
+        visited = [False] * n
+        clusters = []
+        
+        def dfs(node, cluster):
+            visited[node] = True
+            cluster.append(track_ids[node])
+            for neighbor in range(n):
+                if adjacency[node, neighbor] and not visited[neighbor]:
+                    dfs(neighbor, cluster)
+        
+        for i in range(n):
+            if not visited[i]:
+                cluster = []
+                dfs(i, cluster)
+                
+                # Verify cluster meets all criteria
+                if len(cluster) >= self.min_cluster_size:
+                    # Check velocity synchronization
+                    if self._check_velocity_sync(cluster):
+                        clusters.append(cluster)
+        
+        return clusters
+    
+    def _find_core_track(self, cluster_tracks: List[int], positions: Dict[int, Tuple[int, int]]) -> int:
+        """Find the track closest to the cluster center (the core person)"""
+        # Get positions of all tracks in cluster
+        cluster_positions = [positions[tid] for tid in cluster_tracks if tid in positions]
+        
+        if not cluster_positions:
+            return cluster_tracks[0]
+        
+        # Calculate cluster center
+        center = np.mean(cluster_positions, axis=0)
+        
+        # Find closest track to center
+        min_dist = float('inf')
+        core_track = cluster_tracks[0]
+        
+        for tid in cluster_tracks:
+            if tid in positions:
+                pos = positions[tid]
+                dist = np.sqrt((pos[0] - center[0])**2 + (pos[1] - center[1])**2)
+                if dist < min_dist:
+                    min_dist = dist
+                    core_track = tid
+        
+        return core_track
+    
+    def _update_cluster_position(self, cluster_info: Dict, positions: Dict[int, Tuple[int, int]]):
+        """Update cluster circle position based on core track"""
+        core_track = cluster_info['core_track_id']
+        track_ids = cluster_info['track_ids']
+        
+        # If core track is still present, follow it
+        if core_track in positions:
+            core_pos = positions[core_track]
         else:
-            return f"Behavioral cluster ({size} tracks)"
-
-    def _create_detection_events(self, patterns: List[Dict]) -> List[DetectionEvent]:
-        """
-        Create DetectionEvent objects from detected patterns
-
-        Args:
-            patterns: List of detected patterns
-
-        Returns:
-            List of DetectionEvent objects
-        """
-        detections = []
+            # Core disappeared, find new core
+            active_tracks = [tid for tid in track_ids if tid in positions]
+            if not active_tracks:
+                return
+            core_track = self._find_core_track(active_tracks, positions)
+            cluster_info['core_track_id'] = core_track
+            core_pos = positions[core_track]
+        
+        # Get all cluster member positions
+        cluster_positions = [positions[tid] for tid in track_ids if tid in positions]
+        
+        if not cluster_positions:
+            return
+        
+        # Calculate radius (max distance from core + padding)
+        core_array = np.array([core_pos])
+        positions_array = np.array(cluster_positions)
+        distances = np.linalg.norm(positions_array - core_array, axis=1)
+        radius = int(np.max(distances) + 30)
+        
+        # Update cluster info
+        cluster_info['center'] = (int(core_pos[0]), int(core_pos[1]))
+        cluster_info['radius'] = radius
+    
+    def _match_cluster_to_existing(self, new_cluster: List[int]) -> Optional[int]:
+        """Check if new cluster matches an existing active cluster"""
+        new_set = set(new_cluster)
+        
+        for cluster_id, cluster_info in self.active_clusters.items():
+            existing_set = set(cluster_info['track_ids'])
+            
+            # Calculate overlap (Jaccard similarity)
+            intersection = len(new_set & existing_set)
+            union = len(new_set | existing_set)
+            
+            if union > 0:
+                overlap_ratio = intersection / union
+                
+                # If 50%+ overlap, consider it the same cluster
+                if overlap_ratio >= 0.5:
+                    return cluster_id
+        
+        return None
+    
+    def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
+        """Main analysis method with persistent cluster tracking"""
+        # Update track histories
         timestamp = self.timer.time()
-
-        for pattern in patterns:
-            # Create description
-            description = f"{pattern['pattern_type']} detected (confidence: {pattern['confidence']:.2f})"
-
-            # Add algorithm-specific details
-            if pattern['algorithm'] == 'dbscan':
-                noise_info = pattern['metadata'].get('noise_points', 0)
-                if noise_info > 0:
-                    description += f" with {noise_info} noise points"
-
+        positions = {}
+        
+        for obj in tracked_objects:
+            track_id = obj.get('track_id')
+            tlbr = obj.get('tlbr')
+            
+            if track_id is not None and tlbr is not None:
+                cx, cy = self.center_from_tlbr(tlbr)
+                self.track_histories[track_id].append((cx, cy, timestamp))
+                positions[track_id] = (cx, cy)
+        
+        # Calibrate clustering distance based on current detections
+        clustering_distance = self._calibrate_clustering_distance(tracked_objects)
+        
+        # Find new clusters in current frame
+        new_clusters = self._find_new_clusters(tracked_objects, clustering_distance)
+        
+        # Match new clusters to existing active clusters
+        matched_cluster_ids = set()
+        
+        for new_cluster in new_clusters:
+            cluster_id = self._match_cluster_to_existing(new_cluster)
+            
+            if cluster_id is not None:
+                # Update existing cluster
+                self.active_clusters[cluster_id]['track_ids'] = new_cluster
+                self.active_clusters[cluster_id]['last_seen'] = self.timer.frame
+                self._update_cluster_position(self.active_clusters[cluster_id], positions)
+                matched_cluster_ids.add(cluster_id)
+            else:
+                # Create new cluster
+                cluster_id = self.next_cluster_id
+                self.next_cluster_id += 1
+                
+                core_track = self._find_core_track(new_cluster, positions)
+                
+                self.active_clusters[cluster_id] = {
+                    'cluster_id': cluster_id,
+                    'core_track_id': core_track,
+                    'track_ids': new_cluster,
+                    'first_seen': self.timer.frame,
+                    'last_seen': self.timer.frame,
+                    'center': None,
+                    'radius': None
+                }
+                
+                self._update_cluster_position(self.active_clusters[cluster_id], positions)
+                matched_cluster_ids.add(cluster_id)
+        
+        # Remove clusters that dropped below minimum size
+        clusters_to_remove = []
+        for cluster_id, cluster_info in self.active_clusters.items():
+            if cluster_id not in matched_cluster_ids:
+                # Check how many members are still present
+                active_members = [tid for tid in cluster_info['track_ids'] if tid in positions]
+                
+                if len(active_members) < self.min_cluster_size:
+                    clusters_to_remove.append(cluster_id)
+                else:
+                    # Update with remaining members
+                    cluster_info['track_ids'] = active_members
+                    self._update_cluster_position(cluster_info, positions)
+        
+        for cluster_id in clusters_to_remove:
+            del self.active_clusters[cluster_id]
+        
+        # Create detection events for active clusters
+        detections = []
+        
+        for cluster_id, cluster_info in self.active_clusters.items():
+            cluster_tracks = cluster_info['track_ids']
+            
+            # Calculate confidence
+            velocities = [self._calculate_velocity(tid) for tid in cluster_tracks]
+            velocities = [v for v in velocities if v is not None]
+            
+            if velocities:
+                avg_velocity = np.mean(velocities)
+                vel_std = np.std(velocities)
+                vel_confidence = 1.0 - min(1.0, vel_std / (avg_velocity + 1.0))
+            else:
+                vel_confidence = 0.7
+            
+            size_confidence = min(1.0, len(cluster_tracks) / 10.0)
+            confidence = (vel_confidence * 0.6 + size_confidence * 0.4)
+            
+            if confidence < self.confidence_threshold:
+                continue
+            
+            # Determine pattern type
+            if velocities and np.mean(velocities) < 5.0:
+                pattern_type = f"stationary_cluster_{len(cluster_tracks)}"
+            else:
+                pattern_type = f"moving_cluster_{len(cluster_tracks)}"
+            
             # Create detection event
+            description = f"{pattern_type} detected (confidence: {confidence:.2f})"
+            
             detection = DetectionEvent(
                 event_type=EventType.CLUSTERING.value,
-                confidence=pattern['confidence'],
-                track_ids=pattern['tracks'],
+                confidence=confidence,
+                track_ids=cluster_tracks,
                 description=description,
                 timestamp=timestamp,
                 metadata={
-                    'algorithm': pattern['algorithm'],
-                    'pattern_type': pattern['pattern_type'],
-                    'cluster_size': pattern['size'],
-                    'silhouette_score': pattern['silhouette_score'],
-                    'frame_count': self.timer.frame
+                    'cluster_id': cluster_id,
+                    'pattern_type': pattern_type,
+                    'cluster_size': len(cluster_tracks),
+                    'core_track_id': cluster_info['core_track_id'],
+                    'clustering_distance_used': clustering_distance,
+                    'frame_count': self.timer.frame,
+                    'duration_frames': self.timer.frame - cluster_info['first_seen']
                 }
             )
-
+            
             detections.append(detection)
-
-            # Store for debug overlay
-            self.last_detection_messages.append((description, timestamp))
-
+        
         return detections
-
-    def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
-        """
-        Analyze tracked objects for behavioral clustering patterns
-
-        Args:
-            tracked_objects: List of tracked object dictionaries
-
-        Returns:
-            List of DetectionEvent objects
-        """
-        # Extract behavioral features
-        features, track_ids = self._extract_behavioral_features(tracked_objects)
-
-        if len(features) < self.min_cluster_size:
-            return []
-
-        # Apply clustering algorithms
-        clustering_results = self._apply_clustering_algorithms(features)
-
-        if not clustering_results:
-            return []
-
-        # Detect behavioral patterns
-        patterns = self._detect_behavioral_patterns(clustering_results, track_ids)
-
-        # Calculate cluster visualization info
-        self.current_clusters = []
-        positions = {obj['track_id']: self.center_from_tlbr(obj['tlbr']) for obj in tracked_objects if 'track_id' in obj and 'tlbr' in obj}
-        for pattern in patterns:
-            pos_list = [positions[tid] for tid in pattern['tracks'] if tid in positions]
-            if pos_list:
-                centers = np.array(pos_list)
-                center = np.mean(centers, axis=0)
-                distances = np.linalg.norm(centers - center, axis=1)
-                radius = np.max(distances) + 50  # padding
-                pattern['center'] = (int(center[0]), int(center[1]))
-                pattern['radius'] = int(radius)
-                self.current_clusters.append(pattern)
-
-        # Create detection events
-        detections = self._create_detection_events(patterns)
-
-        return detections
-
+    
     def get_status(self) -> Dict:
-        """Get current clustering detector status"""
+        """Get current detector status"""
         return {
-            'detector_type': 'behavioral_clustering',
-            'algorithms': self.algorithms,
+            'detector_type': 'proximity_clustering',
             'active_tracks': len(self.track_histories),
-            'feature_window': self.feature_window,
+            'active_clusters': len(self.active_clusters),
             'min_cluster_size': self.min_cluster_size,
-            'silhouette_threshold': self.silhouette_threshold,
+            'velocity_sync_threshold': self.velocity_sync_threshold,
             'confidence_threshold': self.confidence_threshold,
-            'depth_enabled': self.depth_enabled,
-            'use_distance_invariant': self.use_distance_invariant,
-            'frame_count': self.timer.frame,
-            'parameters': {
-                'n_clusters_range': self.n_clusters_range,
-                'dbscan_eps': self.dbscan_eps,
-                'dbscan_min_samples': self.dbscan_min_samples,
-                'gmm_max_components': self.gmm_max_components
-            }
+            'side_overlap_threshold': self.side_overlap_threshold,
+            'frame_count': self.timer.frame
         }
-
+    
     def reset(self):
-        """Reset all clustering state"""
+        """Reset detector state"""
         self.track_histories.clear()
-        self.cluster_cache.clear()
-        self.anomaly_scores.clear()
-        self.last_detection_messages.clear()
-        self.current_clusters.clear()
+        self.active_clusters.clear()
+        self.next_cluster_id = 0
