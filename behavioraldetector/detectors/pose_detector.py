@@ -101,9 +101,12 @@ class PoseAnalysisDetector(BaseDetector):
         events = []
         self.current_frame += 1
         
+        # Filter to only analyze humans (class 0)
+        human_objects = [obj for obj in tracked_objects if obj.get('cls', 0) == 0]
+        
         # Collect all valid tracks with keypoints
         valid_tracks = {}
-        for obj in tracked_objects:
+        for obj in human_objects:
             tid = obj.get('track_id')
             kpts = obj.get('pose_keypoints')
             bbox = obj.get('bbox')
