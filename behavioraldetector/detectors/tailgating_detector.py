@@ -113,14 +113,17 @@ class TailgatingDetector(BaseDetector):
         """
         detection_events = []
         
+        # Filter to only analyze humans (class 0)
+        human_objects = [obj for obj in tracked_objects if obj.get('cls', 0) == 0]
+        
         # Debug logging every 30 frames
         if self.timer.frame % 30 == 0:
-            print(f"Frame {self.timer.frame}: Processing {len(tracked_objects)} tracked objects")
+            print(f"Frame {self.timer.frame}: Processing {len(human_objects)} tracked human objects")
             print(f"People in geofence: {len(self.people_in_door_geofence)}")
             print(f"Total tracked people: {len(self.tailgate_persons)}")
         
         # Update tracking for all objects
-        for obj in tracked_objects:
+        for obj in human_objects:
             tid = obj.get("track_id")
             if tid is None:
                 continue

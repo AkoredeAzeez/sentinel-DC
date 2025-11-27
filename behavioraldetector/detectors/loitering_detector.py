@@ -32,8 +32,11 @@ class LoiteringDetector(BaseDetector):
         self.min_positions = self.timer.seconds_to_frames(self.temporal_threshold_sec)
 
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
+        # Filter to only analyze humans (class 0)
+        human_objects = [obj for obj in tracked_objects if obj.get('cls', 0) == 0]
+        
         self._trim_position_history()
-        self._update_position_history(tracked_objects)
+        self._update_position_history(human_objects)
         
         events = []
         self.debug_overlay = None
