@@ -19,9 +19,9 @@ class ClusteringDetector(BaseDetector):
         # Core parameters
         self.min_cluster_size = clustering_config.get('min_cluster_size', 3)
         self.velocity_window = clustering_config.get('velocity_window', 10)  # frames for velocity calc
-        self.velocity_sync_threshold = clustering_config.get('velocity_sync_threshold', 0.3)  # normalized difference
-        self.confidence_threshold = clustering_config.get('confidence_threshold', 0.6)
-        self.side_overlap_threshold = clustering_config.get('side_overlap_threshold', 0.6)  # 60% of height
+        self.static_velocity_threshold = clustering_config.get('static_velocity_threshold', 20)  # px/frame
+        self.confidence_threshold = clustering_config.get('confidence_threshold', 0.3)
+        self.side_overlap_threshold = clustering_config.get('side_overlap_threshold', 0.2)  # 20% of height
         
         # Reference dimensions for pose-based calibration (in pixels)
         self.reference_shoulder_width = clustering_config.get('reference_shoulder_width', 60)
@@ -37,8 +37,9 @@ class ClusteringDetector(BaseDetector):
         # Persistent cluster tracking
         self.active_clusters = {}  # cluster_id -> {core_track_id, track_ids, center, radius, ...}
         self.next_cluster_id = 0
+        self.cluster_grace_frames = clustering_config.get('cluster_grace_frames', 15)  # Frames to keep cluster alive
         
-        print(f"ClusteringDetector initialized (min_cluster_size={self.min_cluster_size})")
+        print(f"ClusteringDetector initialized (min_cluster_size={self.min_cluster_size}, static_threshold={self.static_velocity_threshold}px/frame)")
         
         # Debug overlay
         def debug_overlay(frame):
@@ -189,8 +190,8 @@ class ClusteringDetector(BaseDetector):
         
         return np.mean(velocities) if velocities else None
     
-    def _check_velocity_sync(self, track_ids: List[int]) -> bool:
-        """Check if tracks have synchronized velocities (moving together or stationary together)"""
+    def _check_all_static(self, track_ids: List[int]) -> bool:
+        """Check if all tracks are almost static (stationary)"""
         velocities = []
         
         for tid in track_ids:
@@ -198,26 +199,20 @@ class ClusteringDetector(BaseDetector):
             if vel is not None:
                 velocities.append(vel)
         
-        if len(velocities) < 2:
-            return True  # Not enough data, assume synchronized
+        # If no velocity data yet, allow cluster formation
+        if not velocities:
+            return True
         
-        # Calculate normalized velocity variance
-        mean_vel = np.mean(velocities)
-        if mean_vel < 1.0:  # Very low velocity - consider as stationary
-            return max(velocities) < 5.0  # All must be nearly stationary
-        
-        # For moving groups, check relative variance
-        std_vel = np.std(velocities)
-        normalized_variance = std_vel / (mean_vel + 1e-6)
-        
-        return normalized_variance < self.velocity_sync_threshold
+        # All velocities must be below static threshold
+        max_velocity = max(velocities)
+        return max_velocity < self.static_velocity_threshold
     
     def _find_new_clusters(self, tracked_objects: List[TrackedObject], 
                           clustering_distance: float) -> List[List[int]]:
         """
         Find clusters using criteria:
         1. Side bbox overlap (40%+ height) or proximity within clustering_distance
-        2. Velocity synchronization
+        2. All members must be almost static (stationary)
         3. Minimum cluster size
         """
         if len(tracked_objects) < self.min_cluster_size:
@@ -280,8 +275,8 @@ class ClusteringDetector(BaseDetector):
                 
                 # Verify cluster meets all criteria
                 if len(cluster) >= self.min_cluster_size:
-                    # Check velocity synchronization
-                    if self._check_velocity_sync(cluster):
+                    # Check that ALL members are almost static
+                    if self._check_all_static(cluster):
                         clusters.append(cluster)
         
         return clusters
@@ -313,14 +308,21 @@ class ClusteringDetector(BaseDetector):
     
     def _update_cluster_position(self, cluster_info: Dict, positions: Dict[int, Tuple[int, int]]):
         """Update cluster circle position based on core track"""
-        core_track = cluster_info['core_track_id']
         track_ids = cluster_info['track_ids']
+        
+        # Get all cluster member positions that are currently visible
+        cluster_positions = [positions[tid] for tid in track_ids if tid in positions]
+        
+        if not cluster_positions:
+            return
+        
+        core_track = cluster_info.get('core_track_id')
         
         # If core track is still present, follow it
         if core_track in positions:
             core_pos = positions[core_track]
         else:
-            # Core disappeared, find new core
+            # Core disappeared, find new core from active members
             active_tracks = [tid for tid in track_ids if tid in positions]
             if not active_tracks:
                 return
@@ -328,17 +330,17 @@ class ClusteringDetector(BaseDetector):
             cluster_info['core_track_id'] = core_track
             core_pos = positions[core_track]
         
-        # Get all cluster member positions
-        cluster_positions = [positions[tid] for tid in track_ids if tid in positions]
-        
-        if not cluster_positions:
-            return
-        
         # Calculate radius (max distance from core + padding)
         core_array = np.array([core_pos])
         positions_array = np.array(cluster_positions)
         distances = np.linalg.norm(positions_array - core_array, axis=1)
-        radius = int(np.max(distances) + 30)
+        radius = int(np.max(distances) + 40)  # More padding for stability
+        
+        # Smooth radius changes (prevent jittery circles)
+        old_radius = cluster_info.get('radius', radius)
+        if old_radius:
+            # Exponential smoothing: 70% old, 30% new
+            radius = int(old_radius * 0.7 + radius * 0.3)
         
         # Update cluster info
         cluster_info['center'] = (int(core_pos[0]), int(core_pos[1]))
@@ -347,6 +349,9 @@ class ClusteringDetector(BaseDetector):
     def _match_cluster_to_existing(self, new_cluster: List[int]) -> Optional[int]:
         """Check if new cluster matches an existing active cluster"""
         new_set = set(new_cluster)
+        
+        best_match = None
+        best_overlap = 0
         
         for cluster_id, cluster_info in self.active_clusters.items():
             existing_set = set(cluster_info['track_ids'])
@@ -358,9 +363,20 @@ class ClusteringDetector(BaseDetector):
             if union > 0:
                 overlap_ratio = intersection / union
                 
-                # If 50%+ overlap, consider it the same cluster
-                if overlap_ratio >= 0.5:
-                    return cluster_id
+                # Also check simple intersection ratio (more lenient)
+                intersection_ratio = intersection / min(len(new_set), len(existing_set))
+                
+                # Use the better of the two metrics
+                effective_overlap = max(overlap_ratio, intersection_ratio * 0.7)
+                
+                # Track best match
+                if effective_overlap > best_overlap:
+                    best_overlap = effective_overlap
+                    best_match = cluster_id
+        
+        # If at least 40% overlap, consider it the same cluster
+        if best_overlap >= 0.4:
+            return best_match
         
         return None
     
@@ -417,18 +433,31 @@ class ClusteringDetector(BaseDetector):
                 self._update_cluster_position(self.active_clusters[cluster_id], positions)
                 matched_cluster_ids.add(cluster_id)
         
-        # Remove clusters that dropped below minimum size
+        # Remove clusters that dropped below minimum size or are too old
         clusters_to_remove = []
+        current_frame = self.timer.frame
+        
         for cluster_id, cluster_info in self.active_clusters.items():
             if cluster_id not in matched_cluster_ids:
                 # Check how many members are still present
                 active_members = [tid for tid in cluster_info['track_ids'] if tid in positions]
                 
+                # Grace period: keep cluster alive for a few frames even if criteria not met
+                frames_since_update = current_frame - cluster_info.get('last_seen', current_frame)
+                
                 if len(active_members) < self.min_cluster_size:
-                    clusters_to_remove.append(cluster_id)
+                    # Only remove if grace period expired
+                    if frames_since_update > self.cluster_grace_frames:
+                        clusters_to_remove.append(cluster_id)
+                    else:
+                        # Keep alive with remaining members, update position
+                        if active_members:
+                            cluster_info['track_ids'] = active_members
+                            self._update_cluster_position(cluster_info, positions)
                 else:
-                    # Update with remaining members
+                    # Enough members still present, update normally
                     cluster_info['track_ids'] = active_members
+                    cluster_info['last_seen'] = current_frame
                     self._update_cluster_position(cluster_info, positions)
         
         for cluster_id in clusters_to_remove:
@@ -457,11 +486,8 @@ class ClusteringDetector(BaseDetector):
             if confidence < self.confidence_threshold:
                 continue
             
-            # Determine pattern type
-            if velocities and np.mean(velocities) < 5.0:
-                pattern_type = f"stationary_cluster_{len(cluster_tracks)}"
-            else:
-                pattern_type = f"moving_cluster_{len(cluster_tracks)}"
+            # All clusters are stationary by definition
+            pattern_type = f"stationary_cluster_{len(cluster_tracks)}"
             
             # Create detection event
             description = f"{pattern_type} detected (confidence: {confidence:.2f})"
@@ -494,7 +520,7 @@ class ClusteringDetector(BaseDetector):
             'active_tracks': len(self.track_histories),
             'active_clusters': len(self.active_clusters),
             'min_cluster_size': self.min_cluster_size,
-            'velocity_sync_threshold': self.velocity_sync_threshold,
+            'static_velocity_threshold': self.static_velocity_threshold,
             'confidence_threshold': self.confidence_threshold,
             'side_overlap_threshold': self.side_overlap_threshold,
             'frame_count': self.timer.frame
