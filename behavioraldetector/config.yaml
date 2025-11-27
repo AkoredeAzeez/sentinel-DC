@@ -1,5 +1,4 @@
 debug_overlay: true
-detect_classes: null
 display_scale: 1.0
 frame_rate_override: 0
 input: ./samples/cluster.mp4

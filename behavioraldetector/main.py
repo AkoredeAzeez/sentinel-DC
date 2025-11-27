@@ -187,7 +187,7 @@ def main():
     
     cfg = load_config()
     # detection classes: None => detect all classes; list => pass to YOLO.classes
-    detect_classes = cfg.get('detect_classes', [0])
+    detect_classes = [0]
     
     # Ask user about doors and security level
     has_doors = ask_for_doors()
@@ -235,8 +235,11 @@ def main():
         exclusion_data = create_exclusion_zone_flow(cfg['input'], frame_width, frame_height)
         if exclusion_data is None:
             print("No exclusion zone configured. Proceeding without exclusions.")
+        else:
+            # When exclusion zones are created, we need to detect all classes (not just humans)
+            detect_classes = None
+            print("Detection mode: All classes (required for exclusion zone monitoring)")
     # Note: If user says 'no' or exclusion creation fails, we keep detect_classes as [0] (humans only)
-    # Only when exclusion zones are successfully created do we need to detect all classes
     
     # Ask user about pose detection
     enable_pose = False
@@ -369,7 +372,7 @@ def main():
     if geofence_points:
         logger.info(f"Geofence points: {len(geofence_points)} points")
     logger.info(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
-    logger.info(f"Detection classes: {'All classes' if exclusion_data else 'Humans only'}")
+    logger.info(f"Detection classes: {'All classes' if detect_classes != [0] else 'Humans only'}")
     logger.info(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
     logger.info(f"Output: {output_path}")
     
