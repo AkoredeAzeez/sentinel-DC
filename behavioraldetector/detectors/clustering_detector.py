@@ -382,11 +382,14 @@ class ClusteringDetector(BaseDetector):
     
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
         """Main analysis method with persistent cluster tracking"""
+        # Filter to only analyze humans (class 0)
+        human_objects = [obj for obj in tracked_objects if obj.get('cls', 0) == 0]
+        
         # Update track histories
         timestamp = self.timer.time()
         positions = {}
         
-        for obj in tracked_objects:
+        for obj in human_objects:
             track_id = obj.get('track_id')
             tlbr = obj.get('tlbr')
             
@@ -396,10 +399,10 @@ class ClusteringDetector(BaseDetector):
                 positions[track_id] = (cx, cy)
         
         # Calibrate clustering distance based on current detections
-        clustering_distance = self._calibrate_clustering_distance(tracked_objects)
+        clustering_distance = self._calibrate_clustering_distance(human_objects)
         
         # Find new clusters in current frame
-        new_clusters = self._find_new_clusters(tracked_objects, clustering_distance)
+        new_clusters = self._find_new_clusters(human_objects, clustering_distance)
         
         # Match new clusters to existing active clusters
         matched_cluster_ids = set()

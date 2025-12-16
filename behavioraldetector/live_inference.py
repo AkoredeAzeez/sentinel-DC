@@ -16,9 +16,9 @@ torch.distributed.get_world_size = lambda: 1
 torch.distributed.is_initialized = lambda: True
 
 # OpenGait imports
-from opengait.modeling.models import SkeletonGaitPP
-from opengait.utils import config_loader
-from datasets.pretreatment_heatmap import GenerateHeatmapTransform, HeatmapAlignment
+from OpenGait.opengait.modeling.base_model import BaseModel
+from OpenGait.opengait.utils import config_loader
+from OpenGait.datasets.pretreatment_heatmap import GenerateHeatmapTransform, HeatmapAlignment
 
 class LiveGaitInference:
     def __init__(self, config_path='OpenGait/configs/skeletongait/skeletongait++_CCPG.yaml', checkpoint_path=None, seq_len=30, img_size=64):
@@ -50,7 +50,7 @@ class LiveGaitInference:
         
         # Load model (without dataset loaders for inference)
         try:
-            self.model = SkeletonGaitPP(self.cfgs, training=False)
+            self.model = BaseModel(self.cfgs, training=False)
         except Exception as e:
             if 'dataset' in str(e).lower() or 'json' in str(e).lower():
                 # Try with minimal config that avoids dataset loading
@@ -59,7 +59,7 @@ class LiveGaitInference:
                     'trainer_cfg': {'enable_float16': False},
                     'evaluator_cfg': {'enable_float16': False}
                 }
-                self.model = SkeletonGaitPP(minimal_cfgs, training=False)
+                self.model = BaseModel(minimal_cfgs, training=False)
             else:
                 raise
         

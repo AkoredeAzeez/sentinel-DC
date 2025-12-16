@@ -32,8 +32,11 @@ class LoiteringDetector(BaseDetector):
         self.min_positions = self.timer.seconds_to_frames(self.temporal_threshold_sec)
 
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
+        # Filter to only analyze humans (class 0)
+        human_objects = [obj for obj in tracked_objects if obj.get('cls', 0) == 0]
+        
         self._trim_position_history()
-        self._update_position_history(tracked_objects)
+        self._update_position_history(human_objects)
         
         events = []
         self.debug_overlay = None
@@ -63,6 +66,8 @@ class LoiteringDetector(BaseDetector):
                 else:
                     time_description = f"~{self.timer.frames_to_seconds(len(positions)):.2f}s"
                 
+                overlay_data.append((avg_x, avg_y, max_dist, track_id))
+                
                 events.append(DetectionEvent(
                     event_type=EventType.LOITERING.value,
                     confidence=confidence,
@@ -84,9 +89,34 @@ class LoiteringDetector(BaseDetector):
         def debug_overlay(frame: MatLike) -> MatLike:
             overlay = frame.copy()
             for avg_x, avg_y, max_dist, track_id in overlay_data:
-                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.min_spatial_threshold_px), (0, 0, 255), 2)
-                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(self.max_spatial_threshold_px), (0, 0, 255), 2)
-                cv2.circle(overlay, (int(avg_x), int(avg_y)), int(max_dist), (255, 0, 0), 2)
+                center = (int(avg_x), int(avg_y))
+                
+                # Draw circles showing movement bounds
+                cv2.circle(overlay, center, int(self.min_spatial_threshold_px), (0, 255, 255), 2)
+                cv2.circle(overlay, center, int(self.max_spatial_threshold_px), (0, 255, 0), 2)
+                cv2.circle(overlay, center, int(max_dist), (255, 0, 0), 3)
+                
+                # Draw circle around loitering person
+                circle_radius = 45
+                cv2.circle(overlay, center, circle_radius, (0, 0, 255), 3)
+                
+                # Draw "LOITERING" label above the circle
+                label_text = "LOITERING"
+                font = cv2.FONT_HERSHEY_SIMPLEX
+                font_scale = 0.6
+                font_thickness = 2
+                text_size = cv2.getTextSize(label_text, font, font_scale, font_thickness)[0]
+                text_x = center[0] - text_size[0] // 2
+                text_y = center[1] - circle_radius - 10
+                
+                # Draw background rectangle for text visibility
+                cv2.rectangle(overlay, 
+                             (text_x - 5, text_y - text_size[1] - 5),
+                             (text_x + text_size[0] + 5, text_y + 5),
+                             (0, 0, 255), -1)
+                cv2.putText(overlay, label_text, (text_x, text_y),
+                           font, font_scale, (255, 255, 255), font_thickness)
+            
             alpha = 0.3
             cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0, frame)
             return frame
