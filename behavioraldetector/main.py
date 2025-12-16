@@ -186,17 +186,6 @@ def main():
     setup_logging(logging.INFO)
     
     cfg = load_config()
-    # detection classes: None => detect all classes; list => pass to YOLO.classes
-    detect_classes = [0]
-    
-    # Ask user about doors and security level
-    has_doors = ask_for_doors()
-    security_mode, behavior_cfg = ask_for_security_level()
-    
-    # Check if configuration loading failed
-    if security_mode is None or behavior_cfg is None:
-        logger.error("Failed to load behavior configuration. Exiting.")
-        return
     
     # Initialize video capture
     cap = cv2.VideoCapture(cfg['input'])
@@ -217,16 +206,17 @@ def main():
     
     logger.info(f"Video properties: {frame_width}x{frame_height} @ {fps:.2f}fps")
     
-    # Create geofence if doors are present
-    geofence_points = None
-    if has_doors:
-        geofence_points = create_geofence_points(cfg['input'], frame_width, frame_height)
-        if geofence_points is None:
-            response = input("Continue without geofence? (y/n): ").strip().lower()
-            if response not in ['y', 'yes']:
-                print("Exiting.")
-                cap.release()
-                return
+    # detection classes: None => detect all classes; list => pass to YOLO.classes
+    detect_classes = [0]
+    
+    # Ask user about doors and security level
+    has_doors = ask_for_doors()
+    security_mode, behavior_cfg = ask_for_security_level()
+    
+    # Check if configuration loading failed
+    if security_mode is None or behavior_cfg is None:
+        logger.error("Failed to load behavior configuration. Exiting.")
+        return
     
     # Ask whether user wants to create an exclusion zone for specific prohibited items
     exclusion_data = None
@@ -240,6 +230,17 @@ def main():
             detect_classes = None
             print("Detection mode: All classes (required for exclusion zone monitoring)")
     # Note: If user says 'no' or exclusion creation fails, we keep detect_classes as [0] (humans only)
+    
+    # Create geofence if doors are present
+    geofence_points = None
+    if has_doors:
+        geofence_points = create_geofence_points(cfg['input'], frame_width, frame_height)
+        if geofence_points is None:
+            response = input("Continue without geofence? (y/n): ").strip().lower()
+            if response not in ['y', 'yes']:
+                print("Exiting.")
+                cap.release()
+                return
     
     # Ask user about pose detection
     enable_pose = False
