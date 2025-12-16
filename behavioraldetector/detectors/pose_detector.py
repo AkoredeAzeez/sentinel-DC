@@ -1,3 +1,5 @@
+#pose_detector.py
+
 """
 PoseAnalysisDetector - integrates pose keypoints into BehaviorManager.
 Updated to use AdvancedGaitAnalyzer with comprehensive behavioral detection.
