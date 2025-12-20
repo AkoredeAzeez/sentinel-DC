@@ -299,17 +299,22 @@ class PoseAnalysisDetector(BaseDetector):
                 
                 # Map group behaviors to event types
                 event_type_map = {
-                    'tight_formation': 'group_coordination',
-                    'blocking_formation': 'blocking_behavior',
-                    'surrounding_formation': 'threatening_formation',
-                    'stalking_pattern': 'stalking_behavior'
+                    'tight_formation': 'Coordinated',
+                    'tight_coordinated_formation': 'Coordinated',
+                    'surrounding_formation': 'Coordinated',  # Maps circle formation to Coordinated
+                    'blocking_formation': 'Suspicious',     # Blocking is usually hostile
+                    'stalking_pattern': 'Suspicious'
                 }
                 
                 # Use first specific behavior or default
-                event_type = 'group_coordination'
+                event_type = 'Coordinated'
+                desc = f"Group behavior: {group_behavior.replace('_', ' ')}"
                 for behavior in behaviors:
                     if behavior in event_type_map:
                         event_type = event_type_map[behavior]
+                        # Custom description for Circle
+                        if behavior == 'surrounding_formation':
+                            desc = "Coordinated: Forming a circle"
                         break
                 
                 # Get all track IDs in the group
@@ -319,7 +324,7 @@ class PoseAnalysisDetector(BaseDetector):
                     event_type=event_type,
                     confidence=group_res.get('coordination_score', 0.0),
                     track_ids=group_track_ids,
-                    description=f"Group behavior: {group_behavior.replace('_', ' ')} ({', '.join(behaviors)})",
+                    description=desc,
                     timestamp=time.time(),
                     metadata={
                         'group_behavior': group_behavior,
