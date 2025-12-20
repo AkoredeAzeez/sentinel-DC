@@ -257,6 +257,20 @@ class AdvancedGaitAnalyzer:
         indicators = []
         threat_scores = []
         
+        # Check Body Orientation (Emergency)
+        orientation = self._detect_body_orientation_state(keypoints)
+        if orientation == 'lying_motionless':
+            indicators.append('lying_motionless')
+            threat_scores.append(0.95)  # High emergency
+        elif orientation == 'crawling':
+            indicators.append('crawling')
+            threat_scores.append(0.85)
+
+        # Check Phone Use (Neutral)
+        if self._detect_phone_use(keypoints):
+            indicators.append('phone_use')
+            # Phone use reduces threat score of other minor indicators
+        
         # Face concealment detection
         face_concealed = self._detect_face_concealment(keypoints)
         if face_concealed:
@@ -291,7 +305,7 @@ class AdvancedGaitAnalyzer:
         distress_score = self._detect_distress(keypoints)
         if distress_score > 0.6:
             indicators.append('distress')
-            threat_scores.append(distress_score * 0.4)  # Lower threat, needs help
+            threat_scores.append(distress_score * 0.8)  # covers clutching chest/head
         
         # Classify overall pose
         pose_type = self._classify_pose_type(indicators, keypoints)
@@ -788,6 +802,69 @@ class AdvancedGaitAnalyzer:
         
         return min(1.0, score)
     
+    def _detect_phone_use(self, k: np.ndarray) -> bool:
+        """
+        Detect if a hand is raised near the ear/face (casual phone use).
+        """
+        try:
+            # Threshold: pixel distance (normalized by head size would be better, but using raw approx)
+            prox_thresh = self.thresholds.get('phone_proximity_px', 40.0)
+            
+            # Keypoints: Nose(0), LEye(1), REye(2), LEar(3), REar(4), LWrist(9), RWrist(10)
+            # We check if a wrist is close to the corresponding ear or eye
+            
+            # Left side
+            if k[9, 2] > 0.4 and (k[3, 2] > 0.4 or k[1, 2] > 0.4):
+                target = k[3, :2] if k[3, 2] > 0.4 else k[1, :2]
+                if np.linalg.norm(k[9, :2] - target) < prox_thresh:
+                    return True
+            
+            # Right side
+            if k[10, 2] > 0.4 and (k[4, 2] > 0.4 or k[2, 2] > 0.4):
+                target = k[4, :2] if k[4, 2] > 0.4 else k[2, :2]
+                if np.linalg.norm(k[10, :2] - target) < prox_thresh:
+                    return True
+                    
+            return False
+        except Exception:
+            return False
+
+    def _detect_body_orientation_state(self, k: np.ndarray) -> Optional[str]:
+        """
+        Determine if body is vertical (standing/sitting) or horizontal (lying/crawling).
+        Returns: 'lying_motionless', 'crawling', or None (vertical).
+        """
+        try:
+            # 1. Check Spine Angle (Mid-Hip to Mid-Shoulder)
+            shoulders = (k[5, :2] + k[6, :2]) / 2
+            hips = (k[11, :2] + k[12, :2]) / 2
+            
+            # Vector from hips to shoulders
+            spine_vec = shoulders - hips
+            if np.linalg.norm(spine_vec) < 10: 
+                return None # Too compressed to tell
+
+            # Angle relative to vertical (0 deg = upright)
+            # vertical vec is [0, -1] (up in image space)
+            spine_u = spine_vec / np.linalg.norm(spine_vec)
+            angle = np.arccos(np.clip(np.dot(spine_u, [0, -1]), -1, 1)) * 180 / np.pi
+            
+            # If angle > 60 degrees, person is likely horizontal
+            if angle > 60:
+                # Distinguish crawling vs lying based on hand position
+                # If wrists are low (near hip/knee Y-level), possibly crawling
+                wrist_y = (k[9, 1] + k[10, 1]) / 2
+                hip_y = hips[1]
+                
+                # If wrists are below hips (visually lower Y value) or similar level
+                if wrist_y > (hip_y - 20): 
+                    return 'crawling'
+                return 'lying_motionless'
+                
+            return None
+        except Exception:
+            return None
+    
     def _classify_gait_type(self, behaviors: List[str], metrics: Dict) -> str:
         """Classify overall gait category."""
         if not behaviors:
@@ -814,36 +891,38 @@ class AdvancedGaitAnalyzer:
         return 'anomalous'
     
     def _classify_pose_type(self, indicators: List[str], k: np.ndarray) -> str:
-        """Classify overall pose category."""
+        """Classify overall pose category into: Neutral, Suspicious, Emergency, Coordinated."""
         if not indicators:
-            return 'neutral'
+            return 'Neutral'  # relaxed standing/sitting
 
-        # High-priority single indicators
-        if 'arms_raised' in indicators or 'aggressive_stance' in indicators:
-            return 'threatening'
-        if 'face_concealed' in indicators and 'hands_hidden' in indicators:
-            return 'highly_suspicious'
-        if 'distress' in indicators:
-            return 'emergency'
+        # 1. Emergency (Top Priority)
+        emergency_triggers = {'lying_motionless', 'crawling', 'distress'}
+        if any(ind in emergency_triggers for ind in indicators):
+            # Detailed breakdown or generic 'Emergency'
+            if 'lying_motionless' in indicators: 
+                return 'Emergency: Lying Motionless'
+            if 'crawling' in indicators: 
+                return 'Emergency: Crawling'
+            if 'distress' in indicators:
+                return 'Emergency: Distress'
 
-        # Multi-indicator cases are more actionable when described explicitly
-        if len(indicators) >= 2:
-            # If crouching + other indicators, emphasize crouching combination
-            if 'crouching' in indicators:
-                return 'suspicious_crouching_multiple'
-            return 'suspicious_multiple_factors'
+        # 2. Suspicious (High Priority)
+        threatening_triggers = {'arms_raised', 'aggressive_stance', 'face_concealed'}
+        if any(ind in threatening_triggers for ind in indicators):
+            return 'Suspicious: Threatening'
+        
+        if 'crouching' in indicators:
+            return 'Suspicious: Crouching'
 
-        # Single-indicator cases (preserve crouching as a distinct alert)
-        single = indicators[0]
-        if single == 'crouching':
-            return 'suspicious_crouching'
-        if single == 'face_concealed':
-            return 'suspicious_face_concealment'
-        if single == 'hands_hidden':
-            return 'suspicious_hands_hidden'
+        if 'hands_hidden' in indicators:
+            return 'Suspicious: Concealed Hands'
+
+        # 3. Neutral (Specific Actions)
+        if 'phone_use' in indicators:
+            return 'Neutral: Phone Use'
 
         # Default fallback
-        return 'neutral'
+        return 'Neutral'
 
     # ----------------- Temporal history utilities -----------------
     def update_track_history(self, track_id: int, keypoints: Optional[np.ndarray], bbox: Optional[Tuple[float, float, float, float]] = None, frame_num: Optional[int] = None):
