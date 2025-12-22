@@ -36,10 +36,29 @@ loiter:
 sudden_movement:
   normal_window_sec: 2.0
   sudden_window_sec: 0.5
+  grace_period_sec: 0.5
+
+  # Speed change detection thresholds
+  base_speed_change_multiplier: 3.5 # How many times faster sudden movement must be vs normal
+  base_min_walking_speed: 50 # Minimum speed (px/s) to consider as walking/running
+  min_detectable_speed: 5 # Ignore movements below this (idle/noise)
+
+  # Real-world velocity settings (when use_real_world_velocities is true)
+  use_real_world_velocities: true
+  min_detectable_speed_mps: 0.1 # Minimum speed in meters per second
+
+  # Bbox size-based threshold adjustment (distance compensation)
+  min_bbox_size: 50 # Small bbox diagonal in pixels (far away)
+  max_bbox_size: 300 # Large bbox diagonal in pixels (close up)
+  multiplier_range: 0.5 # Range around base multiplier for distance scaling
+
+  # Size normalization settings
+  use_size_normalization: true # Normalize velocities based on object size
+  reference_bbox_size: 100.0 # Reference bbox diagonal in pixels
+
+  # Legacy parameters (not currently used by detector)
   normalized_threshold: 1.5
   stationary_threshold: 5
-  grace_period_sec: 0.5
-  use_real_world_velocities: true
   stationary_threshold_mps: 0.5
 clustering:
   algorithms: ["kmeans", "dbscan", "gmm", "hierarchical"]
