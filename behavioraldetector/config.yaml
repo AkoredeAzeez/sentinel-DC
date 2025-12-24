@@ -3,7 +3,7 @@
 debug_overlay: true
 display_scale: 1.0
 frame_rate_override: 0
-input: ./samples/cctv-subway.mp4
+input: ./samples/robbery-far.mp4
 pose:
   alert_cooldown: 2.0
   confidence_threshold: 0.3
@@ -34,13 +34,14 @@ loiter:
   min_spatial_threshold_m: 2.0
   max_spatial_threshold_m: 5.0
 sudden_movement:
-  normal_window_sec: 2.0
-  sudden_window_sec: 0.5
-  normalized_threshold: 1.5
-  stationary_threshold: 5
-  grace_period_sec: 0.5
-  use_real_world_velocities: true
-  stationary_threshold_mps: 0.5
+  acceleration_threshold: 80  # px/s² (pixel mode) adjust based on distance if needed
+  acceleration_threshold_mps2: 3.0  # m/s² (real-world mode)
+  velocity_window_sec: 0.2  # 200ms windows
+  min_speed_threshold: 10  # px/s
+  cooldown_sec: 2.0
+  use_median_filtering: true
+  median_window_size: 5
+  scale_threshold_by_distance: false
 clustering:
   algorithms: ["kmeans", "dbscan", "gmm", "hierarchical"]
   n_clusters_range: [2, 3, 4, 5]
