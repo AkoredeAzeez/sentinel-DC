@@ -102,10 +102,10 @@ class FusionEngine:
         self.history: Dict[Any, List[tuple]] = {}
         # mapping thresholds to human labels (descending order)
         self.labels = cfg.get('labels', None) or [
-            (7.0, 'High probability of conflict'),
-            (4.0, 'Potential stalking detected'),
-            (2.0, 'Escalating loitering pattern'),
-            (0.5, 'Suspicious activity observed')
+            (7.0, 'Threat level critical'),
+            (4.0, 'Threat level concerning'),
+            (2.0, 'Threat level elevated'),
+            (0.5, ' Minimal threat detected')
         ]
         # Category maximums (for probability denominator)
         self.category_max = cfg.get('category_max', DEFAULT_CATEGORY_MAX.copy())

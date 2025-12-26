@@ -16,6 +16,8 @@ import logging
 from logger_setup import setup_logging
 import download # for model downloading utilities. DO NOT REMOVE
 import traceback
+import json
+from collections import defaultdict
 # Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
 
 # Import gait inference (lazy import to avoid loading if not used)
@@ -186,6 +188,17 @@ def main():
     setup_logging(logging.INFO)
     
     cfg = load_config()
+    # detection classes: None => detect all classes; list => pass to YOLO.classes
+    detect_classes = [0]
+    
+    # Ask user about doors and security level
+    has_doors = ask_for_doors()
+    security_mode, behavior_cfg = ask_for_security_level()
+    
+    # Check if configuration loading failed
+    if security_mode is None or behavior_cfg is None:
+        logger.error("Failed to load behavior configuration. Exiting.")
+        return
     
     # Initialize video capture
     cap = cv2.VideoCapture(cfg['input'])
@@ -206,17 +219,16 @@ def main():
     
     logger.info(f"Video properties: {frame_width}x{frame_height} @ {fps:.2f}fps")
     
-    # detection classes: None => detect all classes; list => pass to YOLO.classes
-    detect_classes = [0]
-    
-    # Ask user about doors and security level
-    has_doors = ask_for_doors()
-    security_mode, behavior_cfg = ask_for_security_level()
-    
-    # Check if configuration loading failed
-    if security_mode is None or behavior_cfg is None:
-        logger.error("Failed to load behavior configuration. Exiting.")
-        return
+    # Create geofence if doors are present
+    geofence_points = None
+    if has_doors:
+        geofence_points = create_geofence_points(cfg['input'], frame_width, frame_height)
+        if geofence_points is None:
+            response = input("Continue without geofence? (y/n): ").strip().lower()
+            if response not in ['y', 'yes']:
+                print("Exiting.")
+                cap.release()
+                return
     
     # Ask whether user wants to create an exclusion zone for specific prohibited items
     exclusion_data = None
@@ -230,17 +242,6 @@ def main():
             detect_classes = None
             print("Detection mode: All classes (required for exclusion zone monitoring)")
     # Note: If user says 'no' or exclusion creation fails, we keep detect_classes as [0] (humans only)
-    
-    # Create geofence if doors are present
-    geofence_points = None
-    if has_doors:
-        geofence_points = create_geofence_points(cfg['input'], frame_width, frame_height)
-        if geofence_points is None:
-            response = input("Continue without geofence? (y/n): ").strip().lower()
-            if response not in ['y', 'yes']:
-                print("Exiting.")
-                cap.release()
-                return
     
     # Ask user about pose detection
     enable_pose = False
@@ -445,6 +446,9 @@ def main():
         'total_ids_created': 0,
         'id_switches': 0         # Count of potential ID switches
     }
+    
+    # Pose data collection per ID
+    pose_data = defaultdict(list)
     
     try:
         while True:
@@ -757,6 +761,14 @@ def main():
                                         frame_kpts = transform_keypoints(kpts, (x, y, w, h))
                                         obj['pose_keypoints'] = frame_kpts
                                         obj['pose_confidence'] = entry.get('confidence', 1.0)
+                                        
+                                        # Collect pose data per ID
+                                        pose_data[tid].append({
+                                            'keypoints': frame_kpts.tolist() if hasattr(frame_kpts, 'tolist') else frame_kpts,
+                                            'bbox': [x, y, w, h],
+                                            'frame_num': frame_idx
+                                        })
+                                        
                                         # Update analyzer histories if available on the BehaviorManager
                                         try:
                                             if hasattr(bm, 'pose_detector') and getattr(bm, 'pose_detector') is not None:
@@ -1052,6 +1064,12 @@ def main():
         cap.release()
         out.release()
         cv2.destroyAllWindows()
+        
+        # Save pose data to JSON
+        if enable_pose:
+            with open('pose_data.json', 'w') as f:
+                json.dump({str(k): v for k, v in pose_data.items()}, f, indent=4)
+            logger.info(f"Saved pose data for {len(pose_data)} tracks to pose_data.json")
         
         # Final summary with comprehensive status
         logger.info("=" * 50)

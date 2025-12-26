@@ -1,7 +1,11 @@
-
 """
 Advanced gait and pose analyzer for security/surveillance applications.
 Detects suspicious behavioral patterns through walking style and body posture analysis.
+
+FIXED VERSION - Returns clean 4-category classifications:
+- Gait: 'normal', 'suspicious', 'criminal', 'emergency'
+- Pose: 'neutral', 'suspicious', 'emergency', 'coordinated'
+- Group: 'neutral', 'suspicious', 'coordinated'
 """
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Tuple, Optional
@@ -9,419 +13,473 @@ import numpy as np
 
 
 class AdvancedGaitAnalyzer:
-    """Comprehensive gait and pose pattern analyzer."""
+    """Comprehensive gait and pose pattern analyzer with clean category system."""
     
     def __init__(self, cfg: Dict[str, Any] = None, external_gait_classifier=None):
         """
         Args:
             cfg: Configuration dictionary for gait analysis.
-            external_gait_classifier: Callable or object implementing the OpenGait API.
-                Expected signature:
-                    external_gait_classifier(track_id: int, keypoint_sequence: List[np.ndarray]) -> Dict
-                Where keypoint_sequence is a list of np.ndarray (shape [17,3] or [17,2]) for each frame.
-                The returned dict should include at least:
-                    - 'label': str (gait class, e.g. 'normal', 'abnormal', 'limping', etc.)
-                    - 'score': float (confidence or anomaly score)
-                    - Optionally, other metadata (features, raw logits, etc.)
+            external_gait_classifier: Optional external classifier (e.g., OpenGait).
         """
         self.cfg = cfg or {}
-        # Optional external gait classifier (e.g., OpenGait)
         self.external_gait_classifier = external_gait_classifier
-        # Debug: print which gait classification model is being used
+        
         if self.external_gait_classifier is not None:
             model_name = getattr(self.external_gait_classifier, 'model_name', None)
             if model_name:
-                print(f"[AdvancedGaitAnalyzer] Using gait classification model: {model_name}")
-            else:
-                print(f"[AdvancedGaitAnalyzer] Using external gait classifier: {type(self.external_gait_classifier).__name__}")
+                print(f"[AdvancedGaitAnalyzer] Using gait model: {model_name}")
+        
         # History tracking (frames)
-        history_len = self.cfg.get('history_length', 90)  # ~3 seconds at 30fps
+        history_len = self.cfg.get('history_length', 90)
         self.position_history = defaultdict(lambda: deque(maxlen=history_len))
         self.velocity_history = defaultdict(lambda: deque(maxlen=history_len))
         self.ankle_history = defaultdict(lambda: deque(maxlen=history_len))
         self.arm_swing_history = defaultdict(lambda: deque(maxlen=history_len))
-        self.head_orientation_history = defaultdict(lambda: deque(maxlen=history_len))
-        self.posture_history = defaultdict(lambda: deque(maxlen=history_len))
-        # Detection thresholds 
+        
+        # Detection thresholds - normalized where possible
         self.thresholds = {
-            'stop_start_pause_threshold': cfg.get('stop_start_pause', 0.3),  # speed ratio
-            'zigzag_angle_threshold': cfg.get('zigzag_angle', 30),  # degrees
-            'loop_distance_threshold': cfg.get('loop_distance', 50),  # pixels
-            'stalking_distance_range': cfg.get('stalking_range', (30, 100)),  # pixels
-            'group_proximity_threshold': cfg.get('group_proximity', 150),  # pixels
-            'speed_change_threshold': cfg.get('speed_change', 2.0),  # ratio
-            
-            # Camera avoidance / edge hugging
-            'camera_avoidance_angle_deg': cfg.get('camera_avoidance_angle_deg', 50),
-            'edge_margin_px': cfg.get('edge_margin_px', 100),
-            'min_edge_fraction': cfg.get('min_edge_fraction', 0.6),
-            # Pose-specific thresholds and tuning
-            'min_keypoint_confidence': cfg.get('min_keypoint_confidence', 0.50),
-            'crouch_detection_threshold': cfg.get('crouch_detection_threshold', 0.6),
-            'crouch_reference_fraction': cfg.get('crouch_reference_fraction', 0.25),
-            'face_confidence_threshold': cfg.get('face_confidence_threshold', 0.30),
-            'wrist_confidence_threshold': cfg.get('wrist_confidence_threshold', 0.30),
-            'forward_lean_px': cfg.get('forward_lean_px', -20),
-            'arm_extension_px': cfg.get('arm_extension_px', 30),
-            'elbow_shoulder_y_px': cfg.get('elbow_shoulder_y_px', 20),
-            'arms_raised_px': cfg.get('arms_raised_px', 30),
-            'distress_shoulder_hip_px': cfg.get('distress_shoulder_hip_px', 40),
-            'distress_hand_torso_px': cfg.get('distress_hand_torso_px', 50),
+            'stop_start_pause_threshold': self.cfg.get('stop_start_pause', 0.3),
+            'zigzag_angle_threshold': self.cfg.get('zigzag_angle', 30),
+            'loop_distance_threshold': self.cfg.get('loop_distance', 50),
+            'stalking_distance_range': self.cfg.get('stalking_range', (30, 100)),
+            'group_proximity_threshold': self.cfg.get('group_proximity', 150),
+            'speed_change_threshold': self.cfg.get('speed_change', 2.0),
+            'min_keypoint_confidence': self.cfg.get('min_keypoint_confidence', 0.50),
+            'crouch_reference_fraction': self.cfg.get('crouch_reference_fraction', 0.25),
+            'face_confidence_threshold': self.cfg.get('face_confidence_threshold', 0.30),
+            'wrist_confidence_threshold': self.cfg.get('wrist_confidence_threshold', 0.30),
         }
-    def analyze_all(self, track_id: int, keypoint_sequence: List[Dict[str, Any]], current_keypoints: np.ndarray = None, frame_num: int = 0, group_tracks: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[str, Any]:
+        
+        # Normalized thresholds (relative to person height)
+        self.normalized_thresholds = {
+            'forward_lean_ratio': self.cfg.get('forward_lean_ratio', 0.15),
+            'arm_extension_ratio': self.cfg.get('arm_extension_ratio', 0.25),
+            'arms_raised_ratio': self.cfg.get('arms_raised_ratio', 0.20),
+            'phone_proximity_ratio': self.cfg.get('phone_proximity_ratio', 0.35),
+        }
+        
+        # Track person heights for normalization
+        self._person_heights = deque(maxlen=100)
+    
+    def analyze_all(self, track_id: int, keypoint_sequence: List[Dict[str, Any]], 
+                   current_keypoints: np.ndarray = None, frame_num: int = 0, 
+                   group_tracks: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[str, Any]:
         """
         Unified analysis: gait, pose, and group behavior.
-        Returns a dict with all results for rule mapping.
-        Args:
-            track_id: Person identifier
-            keypoint_sequence: List of dicts with 'keypoints', 'bbox', 'frame_num'
-            current_keypoints: np.ndarray (17, 3) for current frame
-            frame_num: Current frame number
-            group_tracks: Optional dict of all tracks for group analysis
+        
         Returns:
-            Dict with gait, pose, group, and classifier results
+            Dict with 'gait', 'pose', 'group' keys, each containing category and details
         """
         results = {}
+        
         # Gait analysis (multi-frame)
         gait_result = self.analyze_gait(track_id, keypoint_sequence)
         results['gait'] = gait_result
+        
         # Pose analysis (single-frame)
         if current_keypoints is not None:
             pose_result = self.analyze_pose(current_keypoints, frame_num)
             results['pose'] = pose_result
+        
         # Group behavior analysis
         if group_tracks is not None:
             group_result = self.analyze_group_behavior(group_tracks)
             results['group'] = group_result
-        return results   
+        
+        return results
+    
     def analyze_gait(self, track_id: int, keypoint_sequence: List[Dict[str, Any]]) -> Dict[str, Any]:
         """
-        Comprehensive gait analysis across multiple frames.
-        Integrates external gait classifier (e.g., OpenGait) if provided.
-
-        Args:
-            track_id: Person identifier
-            keypoint_sequence: List of dicts with 'keypoints', 'bbox', 'frame_num'
-
+        Comprehensive gait analysis.
+        
         Returns:
-            Dict with gait_type, anomaly_score, behaviors list, and classifier_result if available
+            {
+                'category': 'normal' | 'suspicious' | 'criminal' | 'emergency',
+                'confidence': float,
+                'behaviors': List[str],  # Specific behaviors detected
+                'metrics': Dict[str, float],
+                'description': str  # Human-readable description
+            }
         """
         if len(keypoint_sequence) < 10:
-            return {'gait_type': 'insufficient_data', 'anomaly_score': 0.0, 'behaviors': []}
-
+            return {
+                'category': 'normal',
+                'confidence': 0.0,
+                'behaviors': [],
+                'metrics': {},
+                'description': 'Insufficient data'
+            }
+        
         # Extract metrics
         metrics = self._extract_gait_metrics(keypoint_sequence)
-
-        # Normal gait detection (baseline reference) — compute a normality score
-        try:
-            normality_score = self._detect_normal_gait(metrics, keypoint_sequence)
-        except Exception:
-            normality_score = 0.0
-        metrics['normality_score'] = float(normality_score)
-        # Suspicious composite score (combined suspicious gait indicators)
-        try:
-            suspicious_score = self._compute_suspicious_score(metrics, [])
-        except Exception:
-            suspicious_score = 0.0
-        metrics['suspicious_score'] = float(suspicious_score)
-
-        # Detect patterns
+        
+        # Detect specific behaviors
         behaviors = []
-        scores = []
-
-        # Stop-start gait
+        behavior_scores = {}
+        
+        # Category A: Suspicious behaviors
         if metrics['stop_start_score'] > 0.4:
             behaviors.append('stop_start')
-            scores.append(metrics['stop_start_score'])
-
-        # Erratic path
+            behavior_scores['stop_start'] = metrics['stop_start_score']
+        
         if metrics['path_deviation'] > 0.5:
             behaviors.append('erratic_path')
-            scores.append(metrics['path_deviation'])
-
-        # Wide-legged gait
-        if metrics['leg_spread'] > 0.6:
-            behaviors.append('wide_legged')
-            scores.append(metrics['leg_spread'])
-
-        # Hesitant steps
+            behavior_scores['erratic_path'] = metrics['path_deviation']
+        
         if metrics['hesitation_score'] > 0.5:
             behaviors.append('hesitant')
-            scores.append(metrics['hesitation_score'])
-
-        # Crouched/sneak gait
-        # Crouched/sneak gait (improved): combine crouch_score with slow, low-stride, hesitation
-        sneak_score = float(self._compute_sneak_score(metrics, seq=keypoint_sequence))
-        if sneak_score > 0.45:
-            behaviors.append('sneak_gait')
-            scores.append(sneak_score)
-
-        # Asymmetric gait (injury/weapon)
-        if metrics['asymmetry'] > 0.4:
-            behaviors.append('asymmetric_stride')
-            scores.append(metrics['asymmetry'])
-
-        # Stumbling / unstable gait
-        if metrics.get('stumble_score', 0.0) > 0.5:
-            behaviors.append('stumbling')
-            scores.append(metrics['stumble_score'])
-
-        # Loop pattern
-        if metrics['loop_detected']:
-            behaviors.append('loop_gait')
-            scores.append(0.8)
-
-        # Camera avoidance gait (head pose vs motion, edge preference)
+            behavior_scores['hesitant'] = metrics['hesitation_score']
+        
         if metrics.get('camera_avoidance_score', 0.0) > 0.5:
             behaviors.append('camera_avoidance')
-            scores.append(metrics['camera_avoidance_score'])
-
-        # Running while glancing back
+            behavior_scores['camera_avoidance'] = metrics['camera_avoidance_score']
+        
+        if metrics['leg_spread'] > 0.6:
+            behaviors.append('wide_legged')
+            behavior_scores['wide_legged'] = metrics['leg_spread']
+        
+        # Category B: Criminal/Evasive behaviors
+        sneak_score = self._compute_sneak_score(metrics, keypoint_sequence)
+        if sneak_score > 0.45:
+            behaviors.append('sneak_gait')
+            behavior_scores['sneak_gait'] = sneak_score
+        
+        if metrics['loop_detected']:
+            behaviors.append('loop_gait')
+            behavior_scores['loop_gait'] = 0.8
+        
+        if self._detect_stalking_in_sequence(track_id):
+            behaviors.append('stalking_pattern')
+            behavior_scores['stalking_pattern'] = 0.85
+        
+        # Category C: Emergency behaviors
+        if metrics.get('combined_stumble_score', 0.0) > 0.5:
+            behaviors.append('stumbling')
+            behavior_scores['stumbling'] = metrics['combined_stumble_score']
+        
+        if metrics.get('fall_score', 0.0) > 0.4:
+            behaviors.append('falling')
+            behavior_scores['falling'] = metrics['fall_score']
+        
         if metrics.get('glance_back_score', 0.0) > 0.4:
             behaviors.append('running_glancing_back')
-            scores.append(metrics['glance_back_score'])
-
-        # Sudden sprint from stillness / abrupt run
-        try:
-            if self._detect_sudden_sprint(track_id):
-                behaviors.append('sudden_sprint')
-                scores.append(0.9)
-        except Exception:
-            pass
-
-        # update suspicious score now that behaviors are known
-        try:
-            metrics['suspicious_score'] = float(self._compute_suspicious_score(metrics, behaviors))
-        except Exception:
-            metrics['suspicious_score'] = float(metrics.get('suspicious_score', 0.0))
-
-        # --- External gait classifier integration (OpenGait) ---
-        classifier_result = None
-        classifier_label = None
-        classifier_score = None
-        if self.external_gait_classifier is not None:
-            try:
-                kp_seq = [entry['keypoints'] for entry in keypoint_sequence if entry.get('keypoints') is not None]
-                classifier_result = self.external_gait_classifier(track_id, kp_seq)
-                if isinstance(classifier_result, dict):
-                    classifier_label = classifier_result.get('label')
-                    classifier_score = classifier_result.get('score')
-            except Exception as e:
-                classifier_result = {'error': str(e)}
-
-        # Use classifier label if it is detailed enough, else fallback to rule-based
-        # Consider classifier label detailed if it's not generic (normal/abnormal)
-        detailed_labels = {'criminal_evasive', 'suspicious_loitering', 'evasive_surveillance',
-                          'suspicious_hesitant', 'suspicious_concealment', 'injured_or_carrying', 'anomalous'}
-        gait_type = None
-        if classifier_label and classifier_label not in {'normal', 'abnormal', 'unknown', ''}:
-            gait_type = classifier_label
-        elif classifier_label and classifier_label in detailed_labels:
-            gait_type = classifier_label
-        else:
-            # If sequence strongly matches normal gait and no suspicious behaviors -> normal
-            if metrics.get('normality_score', 0.0) > 0.7 and not behaviors and (classifier_label in (None, 'normal', 'unknown')):
-                gait_type = 'normal'
-            else:
-                # If suspicious composite score is high, use rule-based classifier to pick a suspicious subtype
-                if metrics.get('suspicious_score', 0.0) > 0.5:
-                    gait_type = self._classify_gait_type(behaviors, metrics)
-                else:
-                    gait_type = self._classify_gait_type(behaviors, metrics)
-
-        anomaly_score = max(scores) if scores else 0.0
-        result = {
-            'gait_type': gait_type,
-            'anomaly_score': anomaly_score,
+            behavior_scores['running_glancing_back'] = metrics['glance_back_score']
+        
+        if self._detect_sudden_sprint(track_id):
+            behaviors.append('sudden_sprint')
+            behavior_scores['sudden_sprint'] = 0.9
+        
+        if metrics.get('dragging_score', 0.0) > 0.5:
+            behaviors.append('dragging_gait')
+            behavior_scores['dragging_gait'] = metrics['dragging_score']
+        
+        # Classify into clean categories
+        category, confidence, description = self._classify_gait_category(
+            behaviors, behavior_scores, metrics
+        )
+        
+        return {
+            'category': category,
+            'confidence': confidence,
             'behaviors': behaviors,
-            'metrics': metrics
+            'metrics': metrics,
+            'description': description
         }
-        if classifier_result is not None:
-            result['classifier_result'] = classifier_result
-        return result
     
     def analyze_pose(self, keypoints: np.ndarray, frame_num: int = 0) -> Dict[str, Any]:
         """
-        Single-frame pose analysis for threatening/suspicious stances.
-        
-        Args:
-            keypoints: (17, 3) array [x, y, confidence]
-            frame_num: Current frame number
+        Single-frame pose analysis.
         
         Returns:
-            Dict with pose_type, threat_level, indicators list
+            {
+                'category': 'neutral' | 'suspicious' | 'emergency' | 'coordinated',
+                'confidence': float,
+                'indicators': List[str],
+                'description': str
+            }
         """
         if keypoints is None or keypoints.shape[0] != 17:
-            return {'pose_type': 'unknown', 'threat_level': 0.0, 'indicators': []}
+            return {
+                'category': 'neutral',
+                'confidence': 0.0,
+                'indicators': [],
+                'description': 'Unknown pose'
+            }
         
         indicators = []
-        threat_scores = []
+        indicator_scores = {}
         
-        # Check Body Orientation (Emergency)
+        # Get person height for normalization
+        person_height = self._estimate_person_height(keypoints)
+        
+        # Emergency indicators (highest priority)
         orientation = self._detect_body_orientation_state(keypoints)
         if orientation == 'lying_motionless':
             indicators.append('lying_motionless')
-            threat_scores.append(0.95)  # High emergency
+            indicator_scores['lying_motionless'] = 0.95
         elif orientation == 'crawling':
             indicators.append('crawling')
-            threat_scores.append(0.85)
-
-        # Check Phone Use (Neutral)
-        if self._detect_phone_use(keypoints):
-            indicators.append('phone_use')
-            # Phone use reduces threat score of other minor indicators
+            indicator_scores['crawling'] = 0.85
         
-        # Face concealment detection
-        face_concealed = self._detect_face_concealment(keypoints)
-        if face_concealed:
-            indicators.append('face_concealed')
-            threat_scores.append(0.7)
-        
-        # Hands in pockets/concealment
-        hands_hidden = self._detect_hands_hidden(keypoints)
-        if hands_hidden:
-            indicators.append('hands_hidden')
-            threat_scores.append(0.5)
-        
-        # Aggressive stance
-        aggressive_score = self._detect_aggressive_stance(keypoints)
-        if aggressive_score > 0.6:
-            indicators.append('aggressive_stance')
-            threat_scores.append(aggressive_score)
-        
-        # Crouching/ducking
-        crouch_score = self._detect_crouching(keypoints)
-        if crouch_score > self.thresholds['crouch_detection_threshold']:
-            indicators.append('crouching')
-            threat_scores.append(crouch_score * 0.6)
-        
-        # Arms raised (striking/weapon)
-        arms_raised = self._detect_arms_raised(keypoints)
-        if arms_raised:
-            indicators.append('arms_raised')
-            threat_scores.append(0.9)
-        
-        # Distress posture
-        distress_score = self._detect_distress(keypoints)
+        distress_score = self._detect_distress(keypoints, person_height)
         if distress_score > 0.6:
             indicators.append('distress')
-            threat_scores.append(distress_score * 0.8)  # covers clutching chest/head
+            indicator_scores['distress'] = distress_score
         
-        # Classify overall pose
-        pose_type = self._classify_pose_type(indicators, keypoints)
-        threat_level = max(threat_scores) if threat_scores else 0.0
+        # Neutral indicators
+        if self._detect_phone_use(keypoints, person_height):
+            indicators.append('phone_use')
+            indicator_scores['phone_use'] = 0.3  # Reduces suspicion
+        
+        # Suspicious indicators
+        if self._detect_face_concealment(keypoints):
+            indicators.append('face_concealed')
+            indicator_scores['face_concealed'] = 0.7
+        
+        if self._detect_hands_hidden(keypoints):
+            indicators.append('hands_hidden')
+            indicator_scores['hands_hidden'] = 0.5
+        
+        crouch_score = self._detect_crouching(keypoints, person_height)
+        if crouch_score > 0.6:
+            indicators.append('crouching')
+            indicator_scores['crouching'] = crouch_score
+        
+        aggressive_score = self._detect_aggressive_stance(keypoints, person_height)
+        if aggressive_score > 0.6:
+            indicators.append('aggressive_stance')
+            indicator_scores['aggressive_stance'] = aggressive_score
+        
+        if self._detect_arms_raised(keypoints, person_height):
+            indicators.append('arms_raised')
+            indicator_scores['arms_raised'] = 0.9
+        
+        # Classify into clean categories
+        category, confidence, description = self._classify_pose_category(
+            indicators, indicator_scores
+        )
         
         return {
-            'pose_type': pose_type,
-            'threat_level': threat_level,
-            'indicators': indicators
+            'category': category,
+            'confidence': confidence,
+            'indicators': indicators,
+            'description': description
         }
     
     def analyze_group_behavior(self, tracks_dict: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
         """
         Multi-person interaction analysis.
         
-        Args:
-            tracks_dict: {track_id: {'keypoints', 'bbox', 'position'}}
-        
         Returns:
-            Dict with group_behavior, coordination_score, formation_type
+            {
+                'category': 'neutral' | 'suspicious' | 'coordinated',
+                'confidence': float,
+                'behaviors': List[str],
+                'description': str,
+                'group_size': int
+            }
         """
         if len(tracks_dict) < 2:
-            return {'group_behavior': 'none', 'coordination_score': 0.0}
+            return {
+                'category': 'neutral',
+                'confidence': 0.0,
+                'behaviors': [],
+                'description': 'Single person',
+                'group_size': len(tracks_dict)
+            }
         
         positions = []
         track_ids = []
         for tid, data in tracks_dict.items():
             bbox = data.get('bbox')
             if bbox:
-                # Get center of bbox
                 x, y, w, h = bbox
                 positions.append([x + w/2, y + h/2])
                 track_ids.append(tid)
         
         if len(positions) < 2:
-            return {'group_behavior': 'none', 'coordination_score': 0.0}
+            return {
+                'category': 'neutral',
+                'confidence': 0.0,
+                'behaviors': [],
+                'description': 'Insufficient position data',
+                'group_size': len(tracks_dict)
+            }
         
         positions = np.array(positions)
+        behaviors = []
+        behavior_scores = {}
         
-        # Tight clustering
+        # Analyze group formations
         distances = self._compute_pairwise_distances(positions)
         avg_distance = np.mean(distances)
-        # Directional alignment check (are group members moving in the same direction?)
-        alignment_score = 0.0
-        try:
-            dirs = []
-            window_dir = 5
-            for tid in track_ids:
-                hist = list(self.position_history.get(tid, []))
-                if len(hist) >= 2:
-                    # use displacement over window_dir frames when available
-                    seq = hist[-window_dir:] if len(hist) >= window_dir else hist
-                    if len(seq) >= 2:
-                        vec = seq[-1]['pos'] - seq[0]['pos']
-                        norm = np.linalg.norm(vec)
-                        if norm > 1e-3:
-                            dirs.append(vec / norm)
-            if len(dirs) >= 2:
-                dots = []
-                for i in range(len(dirs)):
-                    for j in range(i+1, len(dirs)):
-                        dots.append(np.dot(dirs[i], dirs[j]))
-                if dots:
-                    alignment_score = float(np.mean(dots))
-                    # normalize to [0..1]
-                    alignment_score = max(0.0, min(1.0, (alignment_score + 1.0) / 2.0))
-        except Exception:
-            alignment_score = 0.0
         
-        behaviors = []
-        
-        # Tight group formation
+        # Tight formation
         if avg_distance < self.thresholds['group_proximity_threshold']:
-            behaviors.append('tight_formation')
-            # If members also move in a coordinated, aligned way, mark coordinated tight formation
+            alignment_score = self._compute_movement_alignment(track_ids)
             if alignment_score > 0.6:
                 behaviors.append('tight_coordinated_formation')
+                behavior_scores['tight_coordinated_formation'] = alignment_score
+            else:
+                behaviors.append('tight_formation')
+                behavior_scores['tight_formation'] = 0.6
+        
+        # Circle formation
+        circularity = self._detect_circle_formation(positions)
+        if circularity > 0.6:
+            behaviors.append('surrounding_formation')
+            behavior_scores['surrounding_formation'] = circularity
         
         # Linear formation (blocking)
         linearity = self._detect_linear_formation(positions)
         if linearity > 0.7:
             behaviors.append('blocking_formation')
+            behavior_scores['blocking_formation'] = linearity
         
-        # Circle formation (surrounding)
-        circularity = self._detect_circle_formation(positions)
-        if circularity > 0.6:
-            behaviors.append('surrounding_formation')
-        
-        # Stalking pattern (one following another)
-        stalking = self._detect_stalking_pattern(tracks_dict)
-        if stalking:
+        # Stalking pattern
+        if self._detect_stalking_pattern(tracks_dict):
             behaviors.append('stalking_pattern')
-
-        # Decoy detection: one person loiters while another approaches rapidly
-        decoy = self._detect_decoy_pattern(tracks_dict)
-        if decoy:
-            behaviors.append('decoy_gait')
+            behavior_scores['stalking_pattern'] = 0.85
         
-        # coordination score combines number of behaviors and alignment
-        coordination_score = len(behaviors) * 0.25 + alignment_score * 0.4
-        group_behavior = behaviors[0] if behaviors else 'dispersed'
-
+        # Decoy pattern
+        if self._detect_decoy_pattern(tracks_dict):
+            behaviors.append('decoy_pattern')
+            behavior_scores['decoy_pattern'] = 0.80
+        
+        # Classify into categories
+        category, confidence, description = self._classify_group_category(
+            behaviors, behavior_scores, len(positions)
+        )
+        
         return {
-            'group_behavior': group_behavior,
-            'coordination_score': min(1.0, coordination_score),
+            'category': category,
+            'confidence': confidence,
             'behaviors': behaviors,
+            'description': description,
             'group_size': len(positions)
         }
     
-    # ==================== PRIVATE HELPER METHODS ====================
+    # ==================== CLASSIFICATION METHODS ====================
+    
+    def _classify_gait_category(self, behaviors: List[str], scores: Dict[str, float], 
+                                metrics: Dict[str, float]) -> Tuple[str, float, str]:
+        """
+        Classify gait into: normal, suspicious, criminal, emergency.
+        
+        Returns: (category, confidence, description)
+        """
+        if not behaviors:
+            # Check if genuinely normal or just no data
+            normality = metrics.get('normality_score', 0.0)
+            if normality > 0.7:
+                return ('normal', normality, 'Normal walking pattern')
+            return ('normal', 0.5, 'No anomalies detected')
+        
+        # Emergency takes highest priority
+        emergency_behaviors = {'stumbling', 'running_glancing_back', 'sudden_sprint', 'dragging_gait', 'falling'}
+        emergency_detected = [b for b in behaviors if b in emergency_behaviors]
+        if emergency_detected:
+            max_score = max(scores.get(b, 0) for b in emergency_detected)
+            return ('emergency', max_score, f"Emergency: {', '.join(emergency_detected)}")
+        
+        # Criminal/Evasive behaviors
+        criminal_behaviors = {'sneak_gait', 'stalking_pattern', 'loop_gait'}
+        criminal_detected = [b for b in behaviors if b in criminal_behaviors]
+        if criminal_detected:
+            max_score = max(scores.get(b, 0) for b in criminal_detected)
+            return ('criminal', max_score, f"Criminal/Evasive: {', '.join(criminal_detected)}")
+        
+        # Suspicious behaviors
+        suspicious_behaviors = {'stop_start', 'erratic_path', 'hesitant', 'camera_avoidance', 'wide_legged'}
+        suspicious_detected = [b for b in behaviors if b in suspicious_behaviors]
+        if suspicious_detected:
+            max_score = max(scores.get(b, 0) for b in suspicious_detected)
+            return ('suspicious', max_score, f"Suspicious: {', '.join(suspicious_detected)}")
+        
+        # Default
+        return ('suspicious', 0.5, f"Anomalous: {', '.join(behaviors)}")
+    
+    def _classify_pose_category(self, indicators: List[str], scores: Dict[str, float]) -> Tuple[str, float, str]:
+        """
+        Classify pose into: neutral, suspicious, emergency, coordinated.
+        
+        Returns: (category, confidence, description)
+        """
+        if not indicators:
+            return ('neutral', 0.5, 'Neutral standing/sitting')
+        
+        # Emergency (highest priority)
+        emergency_indicators = {'lying_motionless', 'crawling', 'distress'}
+        emergency_detected = [i for i in indicators if i in emergency_indicators]
+        if emergency_detected:
+            max_score = max(scores.get(i, 0) for i in emergency_detected)
+            desc = emergency_detected[0].replace('_', ' ').title()
+            return ('emergency', max_score, f"Emergency: {desc}")
+        
+        # Phone use neutralizes minor suspicious indicators
+        if 'phone_use' in indicators:
+            other_indicators = [i for i in indicators if i != 'phone_use']
+            if not other_indicators:
+                return ('neutral', 0.8, 'Neutral: Phone use')
+            # If only minor suspicious indicators with phone, still neutral
+            minor_suspicious = {'hands_hidden', 'crouching'}
+            if all(i in minor_suspicious for i in other_indicators):
+                return ('neutral', 0.6, 'Neutral: Phone use (minor indicators present)')
+        
+        # Suspicious
+        suspicious_indicators = {'face_concealed', 'hands_hidden', 'crouching', 
+                                'aggressive_stance', 'arms_raised'}
+        suspicious_detected = [i for i in indicators if i in suspicious_indicators]
+        if suspicious_detected:
+            max_score = max(scores.get(i, 0) for i in suspicious_detected)
+            
+            # Differentiate threatening vs concealment
+            threatening = {'aggressive_stance', 'arms_raised'}
+            if any(i in threatening for i in suspicious_detected):
+                return ('suspicious', max_score, 'Suspicious: Threatening stance')
+            else:
+                return ('suspicious', max_score, f"Suspicious: {', '.join(suspicious_detected)}")
+        
+        # Default neutral
+        return ('neutral', 0.5, 'Neutral pose')
+    
+    def _classify_group_category(self, behaviors: List[str], scores: Dict[str, float], 
+                                 group_size: int) -> Tuple[str, float, str]:
+        """
+        Classify group into: neutral, suspicious, coordinated.
+        
+        Returns: (category, confidence, description)
+        """
+        if not behaviors:
+            return ('neutral', 0.5, f'Dispersed group ({group_size} people)')
+        
+        # Suspicious patterns
+        suspicious_behaviors = {'stalking_pattern', 'decoy_pattern', 'blocking_formation'}
+        suspicious_detected = [b for b in behaviors if b in suspicious_behaviors]
+        if suspicious_detected:
+            max_score = max(scores.get(b, 0) for b in suspicious_detected)
+            return ('suspicious', max_score, f"Suspicious: {', '.join(suspicious_detected)}")
+        
+        # Coordinated patterns
+        coordinated_behaviors = {'tight_coordinated_formation', 'surrounding_formation', 'tight_formation'}
+        coordinated_detected = [b for b in behaviors if b in coordinated_behaviors]
+        if coordinated_detected:
+            max_score = max(scores.get(b, 0) for b in coordinated_detected)
+            
+            # Special case for circle
+            if 'surrounding_formation' in coordinated_detected:
+                return ('coordinated', max_score, 'Coordinated: Forming a circle')
+            
+            return ('coordinated', max_score, f"Coordinated: {coordinated_detected[0].replace('_', ' ')}")
+        
+        return ('neutral', 0.5, f'Group of {group_size}')
+    
+    # ==================== METRIC EXTRACTION ====================
     
     def _extract_gait_metrics(self, seq: List[Dict[str, Any]]) -> Dict[str, float]:
-        """Extract all gait-related metrics from keypoint sequence."""
+        """Extract gait metrics from keypoint sequence."""
         metrics = {}
         
-        # Extract positions over time
         centers = []
         velocities = []
         ankle_positions_l = []
@@ -433,25 +491,21 @@ class AdvancedGaitAnalyzer:
             if k is None:
                 continue
             
-            # Center of mass (hips midpoint)
             try:
+                # Center of mass
                 hip_center = (k[11][:2] + k[12][:2]) / 2
                 centers.append(hip_center)
                 
-                # Velocity
                 if i > 0 and len(centers) > 1:
                     vel = np.linalg.norm(centers[-1] - centers[-2])
                     velocities.append(vel)
                 
-                # Ankles
                 ankle_positions_l.append(k[15][:2])
                 ankle_positions_r.append(k[16][:2])
                 
-                # Shoulder-hip distance (crouch detection)
                 shoulders = (k[5][:2] + k[6][:2]) / 2
                 sh_dist = np.linalg.norm(hip_center - shoulders)
                 shoulder_hip_dists.append(sh_dist)
-                
             except Exception:
                 continue
         
@@ -477,910 +531,699 @@ class AdvancedGaitAnalyzer:
         else:
             metrics['path_deviation'] = 0.0
         
-        # Leg spread (wide-legged gait)
+        # Leg spread
         if len(ankle_positions_l) > 5:
-            spreads = []
-            for l, r in zip(ankle_positions_l, ankle_positions_r):
-                spread = np.linalg.norm(l - r)
-                spreads.append(spread)
+            spreads = [np.linalg.norm(l - r) for l, r in zip(ankle_positions_l, ankle_positions_r)]
             avg_spread = np.mean(spreads)
             metrics['leg_spread'] = min(1.0, avg_spread / 100.0)
         else:
             metrics['leg_spread'] = 0.0
         
-        # Hesitation (forward-backward motion)
+        # Hesitation
         if len(centers) > 15:
-            forward_backward = 0
-            for i in range(2, len(centers)):
-                v1 = centers[i-1] - centers[i-2]
-                v2 = centers[i] - centers[i-1]
-                if np.dot(v1, v2) < 0:  # Direction reversal
-                    forward_backward += 1
+            forward_backward = sum(
+                1 for i in range(2, len(centers))
+                if np.dot(centers[i-1] - centers[i-2], centers[i] - centers[i-1]) < 0
+            )
             metrics['hesitation_score'] = forward_backward / max(1, len(centers) - 2)
         else:
             metrics['hesitation_score'] = 0.0
         
-        # Crouch score (normalize by estimated person height when possible)
-        if len(shoulder_hip_dists) > 0:
+        # Crouch score (normalized)
+        if shoulder_hip_dists:
             avg_sh_dist = np.mean(shoulder_hip_dists)
-            # estimate average person height across seq where available
-            if len(person_heights := [h for h in getattr(self, '_last_person_heights', [])]) > 0:
-                mean_height = np.mean(person_heights)
+            person_height = max(shoulder_hip_dists) * 4  # Rough estimate
+            if person_height > 0:
+                ref_frac = self.thresholds['crouch_reference_fraction']
+                normalized = avg_sh_dist / max(1.0, person_height * ref_frac)
+                metrics['crouch_score'] = max(0.0, 1.0 - normalized)
             else:
-                mean_height = 80.0
-            # Reference fraction expected for shoulder->hip (person-height fraction)
-            ref_frac = self.thresholds.get('crouch_reference_fraction', 0.25)
-            # Normalized - lower shoulder-hip relative to height increases score
-            normalized = avg_sh_dist / max(1.0, mean_height * ref_frac)
-            metrics['crouch_score'] = max(0.0, 1.0 - normalized)
+                metrics['crouch_score'] = 0.0
         else:
             metrics['crouch_score'] = 0.0
         
-        # Asymmetry (ankle movement range)
+        # Asymmetry
         if len(ankle_positions_l) > 5 and len(ankle_positions_r) > 5:
-            l_range = np.max([p[0] for p in ankle_positions_l]) - np.min([p[0] for p in ankle_positions_l])
-            r_range = np.max([p[0] for p in ankle_positions_r]) - np.min([p[0] for p in ankle_positions_r])
+            l_range = np.ptp([p[0] for p in ankle_positions_l])
+            r_range = np.ptp([p[0] for p in ankle_positions_r])
             metrics['asymmetry'] = abs(l_range - r_range) / max(1.0, max(l_range, r_range))
         else:
             metrics['asymmetry'] = 0.0
-
-        # Stumble / instability score (velocity jerks and irregularity)
-        try:
-            if len(velocities) > 5:
-                vel_arr = np.array(velocities, dtype=float)
-                jerk = np.mean(np.abs(np.diff(vel_arr)))
-                mean_v = max(1e-3, np.mean(vel_arr))
-                stumble_norm = min(1.0, (jerk / mean_v))
-                metrics['stumble_score'] = float(stumble_norm)
-            else:
-                metrics['stumble_score'] = 0.0
-        except Exception:
+        
+        # Stumble score (original horizontal jerk)
+        if len(velocities) > 5:
+            jerk = np.mean(np.abs(np.diff(velocities)))
+            mean_v = max(1e-3, np.mean(velocities))
+            metrics['stumble_score'] = min(1.0, jerk / mean_v)
+        else:
             metrics['stumble_score'] = 0.0
         
-        # Loop detection (returns to same area)
+        # Enhanced fall/stumble detection (vertical motion)
+        fall_metrics = self._detect_fall_stumble(seq)
+        metrics.update(fall_metrics)
+        
+        # Combine horizontal and vertical stumble detection
+        horizontal_stumble = metrics['stumble_score']
+        vertical_fall = fall_metrics['fall_score']
+        vertical_stumble = fall_metrics['stumble_score']
+        
+        # Prioritize vertical detection for falls/stumbles
+        metrics['combined_stumble_score'] = max(horizontal_stumble, vertical_fall, vertical_stumble)
+        
+        # Loop detection
         metrics['loop_detected'] = self._detect_loop_pattern(centers)
-
-        # Camera avoidance detection: head orientation vs motion + edge/shadow preference
+        
+        # Camera avoidance
+        metrics['camera_avoidance_score'] = self._compute_camera_avoidance(seq, centers)
+        
+        # Glance back score
+        metrics['glance_back_score'] = self._compute_glance_back_score(seq, velocities)
+        
+        # Dragging gait
+        metrics['dragging_score'] = self._compute_dragging_score(ankle_positions_l, ankle_positions_r)
+        
+        # Normality score
+        metrics['normality_score'] = self._compute_normality_score(metrics, seq)
+        
+        return metrics
+    
+    # ==================== HELPER METHODS ====================
+    
+    def _estimate_person_height(self, keypoints: np.ndarray) -> float:
+        """Estimate person height from keypoints for normalization."""
+        try:
+            min_conf = self.thresholds['min_keypoint_confidence']
+            ys = [kp[1] for kp in keypoints[:, :2] if len(keypoints[0]) > 2 and keypoints[np.where(keypoints[:, 1] == kp[1])[0][0], 2] > min_conf]
+            if ys:
+                height = max(ys) - min(ys)
+                self._person_heights.append(height)
+                return max(1.0, height)
+        except Exception:
+            pass
+        
+        # Use stored average if available
+        if self._person_heights:
+            return np.mean(self._person_heights)
+        return 80.0  # Default fallback
+    
+    def _detect_loop_pattern(self, centers: List[np.ndarray]) -> bool:
+        """Detect if person returns to same location."""
+        if len(centers) < 30:
+            return False
+        
+        current = centers[-1]
+        for i in range(len(centers) - 20):
+            if np.linalg.norm(current - centers[i]) < self.thresholds['loop_distance_threshold']:
+                return True
+        return False
+    
+    def _compute_camera_avoidance(self, seq: List[Dict[str, Any]], centers: List[np.ndarray]) -> float:
+        """Compute camera avoidance score from head orientation vs motion."""
         try:
             head_angles = []
             for i, entry in enumerate(seq):
                 k = entry.get('keypoints')
-                if k is None:
+                if k is None or i >= len(centers) or i == 0:
                     continue
-                try:
-                    nose = np.array(k[0][:2], dtype=float)
-                    shoulders = (np.array(k[5][:2], dtype=float) + np.array(k[6][:2], dtype=float)) / 2.0
-                    head_vec = nose - shoulders
-                    if i > 0 and i < len(centers):
-                        motion_vec = centers[i] - centers[i-1]
-                        if np.linalg.norm(motion_vec) > 1e-3 and np.linalg.norm(head_vec) > 1e-3:
-                            cos_angle = np.dot(head_vec, motion_vec) / (np.linalg.norm(head_vec) * np.linalg.norm(motion_vec))
-                            angle = np.arccos(np.clip(cos_angle, -1.0, 1.0)) * 180.0 / np.pi
-                            head_angles.append(angle)
-                except Exception:
-                    continue
-
-            if head_angles:
-                # Fraction of frames where head orientation deviates strongly from motion direction
-                thr = float(self.thresholds.get('camera_avoidance_angle_deg', 50))
-                bad = sum(1 for a in head_angles if a > thr)
-                head_avoid_frac = bad / float(len(head_angles))
-
-                # Glancing back detection: angles near 180deg (looking opposite motion)
-                glance_count = sum(1 for a in head_angles if a > 120)
-                glance_frac = glance_count / float(len(head_angles))
-            else:
-                head_avoid_frac = 0.0
-                glance_frac = 0.0
-
-            # Edge preference / shadow hugging (requires frame size in cfg)
-            edge_frac = 0.0
-            frame_w, frame_h = self.cfg.get('frame_size', (None, None))
-            margin = float(self.thresholds.get('edge_margin_px', 100))
-            if frame_w is not None and len(centers) > 0:
-                near_edge = 0
-                for c in centers:
-                    if c[0] < margin or c[0] > (frame_w - margin) or c[1] < margin or c[1] > (frame_h - margin):
-                        near_edge += 1
-                edge_frac = near_edge / float(len(centers))
-
-            # Composite camera avoidance score
-            metrics['camera_avoidance_score'] = float(min(1.0, head_avoid_frac * 0.75 + edge_frac * 0.25))
-
-            # Running while glancing back: require glance fraction + recent sudden speed increase
-            try:
-                glance_back_score = 0.0
-                if glance_frac > 0.0:
-                    # check recent speed behavior
-                    min_sprint = float(self.cfg.get('min_sprint_velocity_px', 8.0))
-                    recent_speed = np.mean(velocities[-3:]) if len(velocities) >= 3 else (np.mean(velocities) if velocities else 0.0)
-                    baseline = np.median(velocities[:-1]) if len(velocities) > 3 else np.median(velocities) if velocities else 0.0
-                    sudden = False
-                    if recent_speed > max(min_sprint, baseline * 1.8):
-                        sudden = True
-                    # score is higher when glance fraction co-occurs with sudden speed
-                    glance_back_score = float(min(1.0, glance_frac * (1.0 if sudden else 0.5)))
-                metrics['glance_back_score'] = glance_back_score
-            except Exception:
-                metrics['glance_back_score'] = 0.0
-            except Exception:
-                metrics['glance_back_score'] = 0.0
-
-            # Dragging gait detection: reduced stride and reduced arm swing may indicate carrying
-            try:
-                dragging_score = 0.0
-                # compute average ankle movement per step
-                if len(ankle_positions_l) > 5 and len(ankle_positions_r) > 5:
-                    l_moves = [np.linalg.norm(ankle_positions_l[i] - ankle_positions_l[i-1]) for i in range(1, len(ankle_positions_l))]
-                    r_moves = [np.linalg.norm(ankle_positions_r[i] - ankle_positions_r[i-1]) for i in range(1, len(ankle_positions_r))]
-                    avg_stride = (np.mean(l_moves) + np.mean(r_moves)) / 2.0
-                else:
-                    avg_stride = 0.0
-
-                # expected stride based on estimated height
-                if len(person_heights := [h for h in getattr(self, '_last_person_heights', [])]) > 0:
-                    mean_height = np.mean(person_heights)
-                else:
-                    mean_height = 80.0
-                expected_stride = max(1.0, mean_height * 0.18)
-
-                stride_factor = 1.0 - min(1.0, avg_stride / expected_stride) if expected_stride > 0 else 0.0
-
-                # arm swing magnitude
-                arm_swings = []
-                # compute local arm swing average from sequence keypoints
-                try:
-                    swings = []
-                    # attempt to derive swings from seq keypoints
-                    for entry in seq:
-                        k = entry.get('keypoints')
-                        if k is None:
-                            continue
-                        try:
-                            left_wrist = np.array(k[9][:2], dtype=float)
-                            left_sh = np.array(k[5][:2], dtype=float)
-                            right_wrist = np.array(k[10][:2], dtype=float)
-                            right_sh = np.array(k[6][:2], dtype=float)
-                            swings.append(np.linalg.norm(left_wrist - left_sh))
-                            swings.append(np.linalg.norm(right_wrist - right_sh))
-                        except Exception:
-                            continue
-                    if swings:
-                        avg_swing = float(np.mean(swings))
-                    else:
-                        avg_swing = 0.0
-                except Exception:
-                    avg_swing = 0.0
-
-                # normalize swing (expected swing ~ expected_stride*0.4)
-                expected_swing = max(1.0, expected_stride * 0.4)
-                swing_factor = 1.0 - min(1.0, avg_swing / expected_swing)
-
-                # combine stride reduction and reduced arm swing
-                dragging_score = float(min(1.0, 0.6 * stride_factor + 0.4 * swing_factor))
-                metrics['dragging_score'] = dragging_score
-            except Exception:
-                metrics['dragging_score'] = 0.0
-
-        except Exception:
-            metrics['camera_avoidance_score'] = 0.0
-
-        return metrics
-    
-    def _detect_loop_pattern(self, centers: List[np.ndarray]) -> bool:
-        """Detect if person returns to same location repeatedly."""
-        if len(centers) < 30:
-            return False
-        
-        # Check if current position is close to any earlier position
-        current = centers[-1]
-        for i in range(len(centers) - 20):  # At least 20 frames ago
-            past = centers[i]
-            dist = np.linalg.norm(current - past)
-            if dist < self.thresholds['loop_distance_threshold']:
-                return True
-        return False
-    
-    def _detect_face_concealment(self, k: np.ndarray) -> bool:
-        """Detect if face keypoints have low confidence (hidden)."""
-        # Face keypoints: 0-4 (nose, eyes, ears)
-        face_conf = k[0:5, 2]
-        return np.mean(face_conf) < self.thresholds['face_confidence_threshold']
-    
-    def _detect_hands_hidden(self, k: np.ndarray) -> bool:
-        """Detect if wrist keypoints have low confidence."""
-        # Wrists: 9 (left), 10 (right)
-        wrist_conf = [k[9, 2], k[10, 2]]
-        return np.mean(wrist_conf) < self.thresholds['wrist_confidence_threshold']
-    
-    def _detect_aggressive_stance(self, k: np.ndarray) -> float:
-        """Detect forward lean, raised arms, clenched fists indicators."""
-        score = 0.0
-        
-        try:
-            # Forward lean: shoulders ahead of hips (use configurable px)
-            shoulders = (k[5][:2] + k[6][:2]) / 2
-            hips = (k[11][:2] + k[12][:2]) / 2
-            lean = shoulders[1] - hips[1]  # Negative = leaning forward
-            if lean < self.thresholds['forward_lean_px']:
-                score += 0.4
-
-            # Arms extended forward
-            left_arm_ext = k[9][0] - k[5][0]  # Wrist ahead of shoulder
-            right_arm_ext = k[10][0] - k[6][0]
-            if left_arm_ext > self.thresholds['arm_extension_px'] or right_arm_ext > self.thresholds['arm_extension_px']:
-                score += 0.3
-
-            # Elbows at shoulder height (strike preparation)
-            left_elbow_y = k[7][1]
-            right_elbow_y = k[8][1]
-            shoulder_y = (k[5][1] + k[6][1]) / 2
-            if abs(left_elbow_y - shoulder_y) < self.thresholds['elbow_shoulder_y_px'] or abs(right_elbow_y - shoulder_y) < self.thresholds['elbow_shoulder_y_px']:
-                score += 0.3
                 
-        except Exception:
-            pass
-        
-        return min(1.0, score)
-    
-    def _detect_crouching(self, k: np.ndarray) -> float:
-        """Detect crouched posture."""
-        try:
-            # Confidence gating
-            min_conf = self.thresholds.get('min_keypoint_confidence', 0.30)
-            confs = [k[i, 2] for i in (5,6,11,12,13,14)]
-            if np.mean(confs) < min_conf:
-                return 0.0
-
-            shoulders = (k[5][:2] + k[6][:2]) / 2
-            hips = (k[11][:2] + k[12][:2]) / 2
-            knees = (k[13][:2] + k[14][:2]) / 2
-
-            # Vertical distances
-            shoulder_hip = abs(shoulders[1] - hips[1])
-            hip_knee = abs(hips[1] - knees[1])
-
-            # Estimate person height from keypoints (robust to missing parts)
-            ys = [kp[1] for kp in k[:, :3] if kp[2] > min_conf]
-            if ys:
-                person_height = max(1.0, max(ys) - min(ys))
-            else:
-                person_height = max(1.0, shoulder_hip + hip_knee)
-
-            # Normalize distances by person height
-            shoulder_hip_norm = shoulder_hip / person_height
-            hip_knee_norm = hip_knee / person_height if person_height > 0 else hip_knee
-
-            # Use normalized ratio; smaller shoulder->hip relative to hip->knee increases crouch score
-            ratio = shoulder_hip_norm / max(0.01, hip_knee_norm)
-            score = max(0.0, 1.0 - ratio)
-
-            # Store person_height for sequence-level metrics if needed
-            if not hasattr(self, '_last_person_heights'):
-                self._last_person_heights = deque(maxlen=50)
-            self._last_person_heights.append(person_height)
-
-            return float(min(1.0, score))
+                try:
+                    nose = np.array(k[0][:2])
+                    shoulders = (np.array(k[5][:2]) + np.array(k[6][:2])) / 2.0
+                    head_vec = nose - shoulders
+                    motion_vec = centers[i] - centers[i-1]
+                    
+                    if np.linalg.norm(motion_vec) > 1e-3 and np.linalg.norm(head_vec) > 1e-3:
+                        cos_angle = np.dot(head_vec, motion_vec) / (
+                            np.linalg.norm(head_vec) * np.linalg.norm(motion_vec)
+                        )
+                        angle = np.arccos(np.clip(cos_angle, -1.0, 1.0)) * 180.0 / np.pi
+                        head_angles.append(angle)
+                except Exception:
+                    continue
+            
+            if head_angles:
+                bad = sum(1 for a in head_angles if a > 50)
+                return bad / float(len(head_angles))
+            return 0.0
         except Exception:
             return 0.0
     
-    def _detect_arms_raised(self, k: np.ndarray) -> bool:
-        """Detect arms raised above shoulders."""
+    def _compute_glance_back_score(self, seq: List[Dict[str, Any]], velocities: List[float]) -> float:
+        """Detect running while glancing back."""
         try:
-            shoulder_y = (k[5][1] + k[6][1]) / 2
-            left_wrist_y = k[9][1]
-            right_wrist_y = k[10][1]
-
-            # Arms raised if wrists above shoulders (configurable offset)
-            return left_wrist_y < shoulder_y - self.thresholds['arms_raised_px'] or right_wrist_y < shoulder_y - self.thresholds['arms_raised_px']
+            glance_count = 0
+            total_count = 0
+            
+            for i, entry in enumerate(seq[1:], 1):
+                k = entry.get('keypoints')
+                if k is None or i >= len(seq):
+                    continue
+                
+                try:
+                    nose = np.array(k[0][:2])
+                    shoulders = (np.array(k[5][:2]) + np.array(k[6][:2])) / 2.0
+                    prev_k = seq[i-1].get('keypoints')
+                    if prev_k is None:
+                        continue
+                    
+                    prev_center = (np.array(prev_k[11][:2]) + np.array(prev_k[12][:2])) / 2.0
+                    curr_center = (np.array(k[11][:2]) + np.array(k[12][:2])) / 2.0
+                    
+                    head_vec = nose - shoulders
+                    motion_vec = curr_center - prev_center
+                    
+                    if np.linalg.norm(motion_vec) > 1e-3 and np.linalg.norm(head_vec) > 1e-3:
+                        cos_angle = np.dot(head_vec, motion_vec) / (
+                            np.linalg.norm(head_vec) * np.linalg.norm(motion_vec)
+                        )
+                        angle = np.arccos(np.clip(cos_angle, -1.0, 1.0)) * 180.0 / np.pi
+                        
+                        if angle > 120:  # Looking opposite to motion
+                            glance_count += 1
+                        total_count += 1
+                except Exception:
+                    continue
+            
+            if total_count > 0 and velocities:
+                glance_frac = glance_count / total_count
+                recent_speed = np.mean(velocities[-3:]) if len(velocities) >= 3 else np.mean(velocities)
+                if recent_speed > 8.0:  # Fast movement
+                    return min(1.0, glance_frac * 1.5)
+                return glance_frac * 0.5
+            return 0.0
+        except Exception:
+            return 0.0
+    
+    def _compute_dragging_score(self, ankle_l: List[np.ndarray], ankle_r: List[np.ndarray]) -> float:
+        """Detect reduced stride (dragging/carrying)."""
+        try:
+            if len(ankle_l) < 5 or len(ankle_r) < 5:
+                return 0.0
+            
+            l_moves = [np.linalg.norm(ankle_l[i] - ankle_l[i-1]) for i in range(1, len(ankle_l))]
+            r_moves = [np.linalg.norm(ankle_r[i] - ankle_r[i-1]) for i in range(1, len(ankle_r))]
+            avg_stride = (np.mean(l_moves) + np.mean(r_moves)) / 2.0
+            
+            # Expected stride (rough estimate)
+            expected_stride = 15.0  # pixels per frame
+            stride_factor = 1.0 - min(1.0, avg_stride / expected_stride)
+            
+            return max(0.0, stride_factor)
+        except Exception:
+            return 0.0
+    
+    def _compute_normality_score(self, metrics: Dict[str, float], seq: List[Dict[str, Any]]) -> float:
+        """Compute how normal the gait appears."""
+        try:
+            # Low scores on anomaly metrics = more normal
+            anomaly_sum = (
+                metrics.get('stop_start_score', 0.0) * 0.3 +
+                metrics.get('path_deviation', 0.0) * 0.25 +
+                metrics.get('hesitation_score', 0.0) * 0.2 +
+                metrics.get('crouch_score', 0.0) * 0.15 +
+                metrics.get('asymmetry', 0.0) * 0.1
+            )
+            return max(0.0, 1.0 - anomaly_sum)
+        except Exception:
+            return 0.5
+    
+    def _compute_sneak_score(self, metrics: Dict[str, float], seq: List[Dict[str, Any]]) -> float:
+        """Compute sneak gait score."""
+        try:
+            crouch = metrics.get('crouch_score', 0.0)
+            hesitation = metrics.get('hesitation_score', 0.0)
+            
+            # Slow, careful movement
+            centers = []
+            for entry in seq:
+                k = entry.get('keypoints')
+                if k is not None:
+                    try:
+                        centers.append((k[11][:2] + k[12][:2]) / 2)
+                    except Exception:
+                        continue
+            
+            if len(centers) > 1:
+                speeds = [np.linalg.norm(centers[i] - centers[i-1]) for i in range(1, len(centers))]
+                avg_speed = np.mean(speeds) if speeds else 0
+                slow_factor = 1.0 - min(1.0, avg_speed / 10.0)
+            else:
+                slow_factor = 0.0
+            
+            return min(1.0, 0.5 * crouch + 0.3 * slow_factor + 0.2 * hesitation)
+        except Exception:
+            return 0.0
+    
+    def _detect_face_concealment(self, k: np.ndarray) -> bool:
+        """Detect hidden face."""
+        try:
+            face_conf = k[0:5, 2]
+            return np.mean(face_conf) < self.thresholds['face_confidence_threshold']
         except Exception:
             return False
     
-    def _detect_distress(self, k: np.ndarray) -> float:
-        """Detect distress postures (slumped, clutching body)."""
-        score = 0.0
-        
+    def _detect_hands_hidden(self, k: np.ndarray) -> bool:
+        """Detect hidden hands."""
         try:
-            # Slumped: shoulders very low
+            return np.mean([k[9, 2], k[10, 2]]) < self.thresholds['wrist_confidence_threshold']
+        except Exception:
+            return False
+    
+    def _detect_aggressive_stance(self, k: np.ndarray, person_height: float) -> float:
+        """Detect aggressive stance with normalized thresholds."""
+        score = 0.0
+        try:
             shoulders = (k[5][:2] + k[6][:2]) / 2
             hips = (k[11][:2] + k[12][:2]) / 2
-            vertical_dist = abs(shoulders[1] - hips[1])
-            if vertical_dist < self.thresholds['distress_shoulder_hip_px']:
-                score += 0.5
-
-            # Hands near torso (clutching)
-            torso_center = (shoulders + hips) / 2
-            left_hand = k[9][:2]
-            right_hand = k[10][:2]
-            l_dist = np.linalg.norm(left_hand - torso_center)
-            r_dist = np.linalg.norm(right_hand - torso_center)
-            if l_dist < self.thresholds['distress_hand_torso_px'] or r_dist < self.thresholds['distress_hand_torso_px']:
-                score += 0.3
-                
+            
+            # Forward lean (normalized)
+            lean = shoulders[1] - hips[1]
+            if lean < -person_height * self.normalized_thresholds['forward_lean_ratio']:
+                score += 0.4
+            
+            # Arms extended
+            left_arm_ext = k[9][0] - k[5][0]
+            right_arm_ext = k[10][0] - k[6][0]
+            threshold = person_height * self.normalized_thresholds['arm_extension_ratio']
+            if left_arm_ext > threshold or right_arm_ext > threshold:
+                score += 0.6
         except Exception:
             pass
         
         return min(1.0, score)
     
-    def _detect_phone_use(self, k: np.ndarray) -> bool:
-        """
-        Detect if a hand is raised near the ear/face (casual phone use).
-        """
+    def _detect_crouching(self, k: np.ndarray, person_height: float) -> float:
+        """Detect crouching with normalized height."""
         try:
-            # Threshold: pixel distance (normalized by head size would be better, but using raw approx)
-            prox_thresh = self.thresholds.get('phone_proximity_px', 40.0)
+            shoulders = (k[5][:2] + k[6][:2]) / 2
+            hips = (k[11][:2] + k[12][:2]) / 2
+            shoulder_hip = abs(shoulders[1] - hips[1])
             
-            # Keypoints: Nose(0), LEye(1), REye(2), LEar(3), REar(4), LWrist(9), RWrist(10)
-            # We check if a wrist is close to the corresponding ear or eye
+            expected = person_height * self.thresholds['crouch_reference_fraction']
+            normalized = shoulder_hip / max(1.0, expected)
+            return max(0.0, 1.0 - normalized)
+        except Exception:
+            return 0.0
+    
+    def _detect_arms_raised(self, k: np.ndarray, person_height: float) -> bool:
+        """Detect raised arms."""
+        try:
+            shoulder_y = (k[5][1] + k[6][1]) / 2
+            threshold = person_height * self.normalized_thresholds['arms_raised_ratio']
+            return k[9][1] < shoulder_y - threshold or k[10][1] < shoulder_y - threshold
+        except Exception:
+            return False
+    
+    def _detect_distress(self, k: np.ndarray, person_height: float) -> float:
+        """Detect distress posture."""
+        score = 0.0
+        try:
+            shoulders = (k[5][:2] + k[6][:2]) / 2
+            hips = (k[11][:2] + k[12][:2]) / 2
             
-            # Left side
-            if k[9, 2] > 0.4 and (k[3, 2] > 0.4 or k[1, 2] > 0.4):
-                target = k[3, :2] if k[3, 2] > 0.4 else k[1, :2]
-                if np.linalg.norm(k[9, :2] - target) < prox_thresh:
+            # Slumped posture
+            if abs(shoulders[1] - hips[1]) < person_height * 0.15:
+                score += 0.5
+            
+            # Hands near torso
+            torso_center = (shoulders + hips) / 2
+            l_dist = np.linalg.norm(k[9][:2] - torso_center)
+            r_dist = np.linalg.norm(k[10][:2] - torso_center)
+            if l_dist < person_height * 0.3 or r_dist < person_height * 0.3:
+                score += 0.3
+        except Exception:
+            pass
+        
+        return min(1.0, score)
+    
+    def _detect_phone_use(self, k: np.ndarray, person_height: float) -> bool:
+        """Detect phone use."""
+        try:
+            threshold = person_height * self.normalized_thresholds['phone_proximity_ratio']
+            
+            # Check left side
+            if k[9, 2] > 0.4 and k[3, 2] > 0.4:
+                if np.linalg.norm(k[9, :2] - k[3, :2]) < threshold:
                     return True
             
-            # Right side
-            if k[10, 2] > 0.4 and (k[4, 2] > 0.4 or k[2, 2] > 0.4):
-                target = k[4, :2] if k[4, 2] > 0.4 else k[2, :2]
-                if np.linalg.norm(k[10, :2] - target) < prox_thresh:
+            # Check right side
+            if k[10, 2] > 0.4 and k[4, 2] > 0.4:
+                if np.linalg.norm(k[10, :2] - k[4, :2]) < threshold:
                     return True
-                    
+            
             return False
         except Exception:
             return False
-
+    
     def _detect_body_orientation_state(self, k: np.ndarray) -> Optional[str]:
-        """
-        Determine if body is vertical (standing/sitting) or horizontal (lying/crawling).
-        Returns: 'lying_motionless', 'crawling', or None (vertical).
-        """
+        """Detect lying/crawling."""
         try:
-            # 1. Check Spine Angle (Mid-Hip to Mid-Shoulder)
             shoulders = (k[5, :2] + k[6, :2]) / 2
             hips = (k[11, :2] + k[12, :2]) / 2
-            
-            # Vector from hips to shoulders
             spine_vec = shoulders - hips
-            if np.linalg.norm(spine_vec) < 10: 
-                return None # Too compressed to tell
-
-            # Angle relative to vertical (0 deg = upright)
-            # vertical vec is [0, -1] (up in image space)
+            
+            if np.linalg.norm(spine_vec) < 10:
+                return None
+            
             spine_u = spine_vec / np.linalg.norm(spine_vec)
             angle = np.arccos(np.clip(np.dot(spine_u, [0, -1]), -1, 1)) * 180 / np.pi
             
-            # If angle > 60 degrees, person is likely horizontal
             if angle > 60:
-                # Distinguish crawling vs lying based on hand position
-                # If wrists are low (near hip/knee Y-level), possibly crawling
                 wrist_y = (k[9, 1] + k[10, 1]) / 2
                 hip_y = hips[1]
-                
-                # If wrists are below hips (visually lower Y value) or similar level
-                if wrist_y > (hip_y - 20): 
+                if wrist_y > (hip_y - 20):
                     return 'crawling'
                 return 'lying_motionless'
-                
+            
             return None
         except Exception:
             return None
     
-    def _classify_gait_type(self, behaviors: List[str], metrics: Dict) -> str:
-        """Classify overall gait category."""
-        if not behaviors:
-            return 'normal'
-        
-        # Priority classification
-        # Emergency-level behaviors
-        if 'stumbling' in behaviors or 'sudden_sprint' in behaviors or 'running_glancing_back' in behaviors:
-            return 'emergency'
-        # Criminal / evasive
-        if 'sneak_gait' in behaviors:
-            return 'criminal_evasive'
-        if 'loop_gait' in behaviors:
-            return 'suspicious_loitering'
-        if 'stop_start' in behaviors and 'erratic_path' in behaviors:
-            return 'evasive_surveillance'
-        if 'hesitant' in behaviors:
-            return 'suspicious_hesitant'
-        if 'wide_legged' in behaviors:
-            return 'suspicious_concealment'
-        if 'asymmetric_stride' in behaviors:
-            return 'injured_or_carrying'
-        
-        return 'anomalous'
+    def _detect_fall_stumble(self, seq: List[Dict[str, Any]]) -> Dict[str, float]:
+        """Detect falls and stumbles from vertical body motion."""
+        try:
+            if len(seq) < 10:
+                return {'fall_score': 0.0, 'stumble_score': 0.0, 'recovery_detected': False}
+            
+            # Extract vertical positions
+            nose_y = []
+            hip_y = []
+            ankle_y = []
+            knee_y = []
+            
+            for entry in seq:
+                k = entry.get('keypoints')
+                if k is None:
+                    continue
+                try:
+                    nose_y.append(k[0][1])  # Nose Y
+                    hip_y.append((k[11][1] + k[12][1]) / 2)  # Hip center Y
+                    ankle_y.append((k[15][1] + k[16][1]) / 2)  # Ankle center Y
+                    knee_y.append((k[13][1] + k[14][1]) / 2)  # Knee center Y
+                except Exception:
+                    continue
+            
+            if len(nose_y) < 10:
+                return {'fall_score': 0.0, 'stumble_score': 0.0, 'recovery_detected': False}
+            
+            # Convert to numpy
+            nose_y = np.array(nose_y)
+            hip_y = np.array(hip_y)
+            ankle_y = np.array(ankle_y)
+            knee_y = np.array(knee_y)
+            
+            # 1. Sudden vertical drop (nose velocity spike)
+            nose_vel_y = np.diff(nose_y)
+            sudden_drop = np.any(nose_vel_y > 80)  # Increased from 50 to 80
+            
+            # 2. Body compression (vertical distance shrinking)
+            body_heights = ankle_y - hip_y
+            if len(body_heights) > 5:
+                early_avg = np.mean(body_heights[:5])
+                late_avg = np.mean(body_heights[-5:])
+                compression = early_avg - late_avg
+                significant_compression = compression > 80  # Increased from 50 to 80
+            else:
+                significant_compression = False
+            
+            # 3. Recovery pattern (down then up)
+            if len(nose_y) > 10:
+                early_avg = np.mean(nose_y[:5])
+                middle_peak = np.max(nose_y[5:15]) if len(nose_y) > 15 else np.max(nose_y[5:])
+                late_avg = np.mean(nose_y[-5:])
+                
+                fall_recovery = (middle_peak > early_avg + 80 and  # Increased threshold
+                                late_avg < middle_peak - 50)  # Increased recovery
+            else:
+                fall_recovery = False
+            
+            # 4. Velocity spike (sudden acceleration)
+            velocities_y = np.abs(nose_vel_y)
+            avg_vel = np.mean(velocities_y) if len(velocities_y) > 0 else 0
+            velocity_spike = np.max(velocities_y) > avg_vel * 5 if avg_vel > 0 else False  # Increased from 3 to 5
+            
+            # 5. Knee flexion (knees moving up toward torso during stumble)
+            knee_flexion = False
+            if len(knee_y) > 5 and len(hip_y) > 5:
+                for i in range(len(knee_y)):
+                    if knee_y[i] < hip_y[i] + 50:  # Knee above hip (flexed)
+                        knee_flexion = True
+                        break
+            
+            # 6. Arm extension (balance recovery)
+            arm_extension = False
+            for entry in seq[-5:]:  # Check recent frames
+                k = entry.get('keypoints')
+                if k is None:
+                    continue
+                try:
+                    person_height = abs(k[0][1] - ankle_y[-1]) if len(ankle_y) > 0 else 100
+                    left_arm_ext = abs(k[9][0] - k[5][0])
+                    right_arm_ext = abs(k[10][0] - k[6][0])
+                    if left_arm_ext > person_height * 0.3 or right_arm_ext > person_height * 0.3:
+                        arm_extension = True
+                        break
+                except Exception:
+                    continue
+            
+            # Combine scores
+            fall_indicators = sum([sudden_drop, significant_compression, velocity_spike])
+            stumble_indicators = sum([fall_recovery, knee_flexion, arm_extension])
+            
+            fall_score = min(1.0, fall_indicators / 2.0)
+            stumble_score = min(1.0, stumble_indicators / 2.0)
+            
+            return {
+                'fall_score': fall_score,
+                'stumble_score': stumble_score,
+                'recovery_detected': fall_recovery,
+                'sudden_drop': sudden_drop,
+                'compression': significant_compression,
+                'velocity_spike': velocity_spike,
+                'knee_flexion': knee_flexion,
+                'arm_extension': arm_extension
+            }
+            
+        except Exception as e:
+            print(f"Fall detection error: {e}")
+            return {'fall_score': 0.0, 'stumble_score': 0.0, 'recovery_detected': False}
     
-    def _classify_pose_type(self, indicators: List[str], k: np.ndarray) -> str:
-        """Classify overall pose category into: Neutral, Suspicious, Emergency, Coordinated."""
-        if not indicators:
-            return 'Neutral'  # relaxed standing/sitting
-
-        # 1. Emergency (Top Priority)
-        emergency_triggers = {'lying_motionless', 'crawling', 'distress'}
-        if any(ind in emergency_triggers for ind in indicators):
-            # Detailed breakdown or generic 'Emergency'
-            if 'lying_motionless' in indicators: 
-                return 'Emergency: Lying Motionless'
-            if 'crawling' in indicators: 
-                return 'Emergency: Crawling'
-            if 'distress' in indicators:
-                return 'Emergency: Distress'
-
-        # 2. Suspicious (High Priority)
-        threatening_triggers = {'arms_raised', 'aggressive_stance', 'face_concealed'}
-        if any(ind in threatening_triggers for ind in indicators):
-            return 'Suspicious: Threatening'
-        
-        if 'crouching' in indicators:
-            return 'Suspicious: Crouching'
-
-        if 'hands_hidden' in indicators:
-            return 'Suspicious: Concealed Hands'
-
-        # 3. Neutral (Specific Actions)
-        if 'phone_use' in indicators:
-            return 'Neutral: Phone Use'
-
-        # Default fallback
-        return 'Neutral'
-
-    # ----------------- Temporal history utilities -----------------
-    def update_track_history(self, track_id: int, keypoints: Optional[np.ndarray], bbox: Optional[Tuple[float, float, float, float]] = None, frame_num: Optional[int] = None):
-        """
-        Populate per-track history deques for temporal analysis.
-
-        Stores:
-          - position_history[track_id]: deque of {'pos': np.array([x,y]), 'frame': frame}
-          - velocity_history[track_id]: deque of {'v': float, 'frame': frame}
-          - ankle_history[track_id]: deque of {'left': np.array, 'right': np.array, 'frame': frame}
-          - arm_swing_history[track_id]: deque of {'left': np.array, 'right': np.array, 'frame': frame}
-        """
-        # lazy-init if removed earlier
-        if not hasattr(self, 'position_history'):
-            history_len = self.cfg.get('history_length', 90)
-            self.position_history = defaultdict(lambda: deque(maxlen=history_len))
-            self.velocity_history = defaultdict(lambda: deque(maxlen=history_len))
-            self.ankle_history = defaultdict(lambda: deque(maxlen=history_len))
-            self.arm_swing_history = defaultdict(lambda: deque(maxlen=history_len))
-
+    # ==================== HISTORY TRACKING ====================
+    
+    def update_track_history(self, track_id: int, keypoints: Optional[np.ndarray], 
+                            bbox: Optional[Tuple] = None, frame_num: Optional[int] = None):
+        """Update per-track history for temporal analysis."""
         pos = None
-        # Try robust hip center from keypoints
-        if keypoints is not None and getattr(keypoints, 'shape', None) and keypoints.shape[0] == 17:
+        
+        if keypoints is not None and keypoints.shape[0] == 17:
             try:
-                hip_l = keypoints[11]
-                hip_r = keypoints[12]
-                if (hip_l[2] + hip_r[2]) / 2.0 > self.thresholds.get('min_keypoint_confidence', 0.3):
-                    pos = (hip_l[:2] + hip_r[:2]) / 2.0
+                if keypoints[11, 2] > 0.3 and keypoints[12, 2] > 0.3:
+                    pos = (keypoints[11, :2] + keypoints[12, :2]) / 2.0
             except Exception:
-                pos = None
-
-        # Fallback to bbox center
+                pass
+        
         if pos is None and bbox is not None:
             x, y, w, h = bbox
-            pos = np.array([x + w / 2.0, y + h / 2.0], dtype=float)
-
+            pos = np.array([x + w / 2.0, y + h / 2.0])
+        
         if pos is not None:
-            entry = {'pos': np.array(pos, dtype=float), 'frame': frame_num}
-            self.position_history[track_id].append(entry)
-
-            # compute velocity using last two positions
+            self.position_history[track_id].append({'pos': pos, 'frame': frame_num})
+            
             hist = self.position_history[track_id]
             if len(hist) >= 2:
-                p_prev = hist[-2]['pos']
-                p_curr = hist[-1]['pos']
-                dt = 1.0
-                if hist[-1].get('frame') is not None and hist[-2].get('frame') is not None:
-                    dt = max(1e-3, hist[-1]['frame'] - hist[-2]['frame'])
-                v = float(np.linalg.norm(p_curr - p_prev) / dt)
+                dt = max(1e-3, hist[-1]['frame'] - hist[-2]['frame']) if frame_num else 1.0
+                v = np.linalg.norm(hist[-1]['pos'] - hist[-2]['pos']) / dt
                 self.velocity_history[track_id].append({'v': v, 'frame': frame_num})
-            else:
-                self.velocity_history[track_id].append({'v': 0.0, 'frame': frame_num})
-            # Optional debug logging
+        
+        if keypoints is not None and keypoints.shape[0] == 17:
             try:
-                if self.cfg.get('debug_history', False):
-                    print(f"[AdvancedGaitAnalyzer] update_track_history: tid={track_id} pos={pos} frame={frame_num}")
+                self.ankle_history[track_id].append({
+                    'left': keypoints[15, :2],
+                    'right': keypoints[16, :2],
+                    'frame': frame_num
+                })
             except Exception:
                 pass
-
-        # ankles and arm swing
-        if keypoints is not None and getattr(keypoints, 'shape', None) and keypoints.shape[0] == 17:
-            try:
-                left_ankle = keypoints[15][:2].astype(float)
-                right_ankle = keypoints[16][:2].astype(float)
-                self.ankle_history[track_id].append({'left': left_ankle, 'right': right_ankle, 'frame': frame_num})
-            except Exception:
-                pass
-
-            try:
-                left_wrist = keypoints[9][:2].astype(float)
-                right_wrist = keypoints[10][:2].astype(float)
-                left_shoulder = keypoints[5][:2].astype(float)
-                right_shoulder = keypoints[6][:2].astype(float)
-                left_swing = left_wrist - left_shoulder
-                right_swing = right_wrist - right_shoulder
-                self.arm_swing_history[track_id].append({'left': left_swing, 'right': right_swing, 'frame': frame_num})
-            except Exception:
-                pass
-
-    def _detect_sudden_sprint(self, track_id: int, window: int = 5) -> bool:
-        """
-        Detect abrupt increases in velocity (sudden sprint/run) using velocity_history.
-
-        Returns True when the latest velocity exceeds median(baseline) * speed_change_threshold
-        and is above an absolute minimum velocity to avoid noise-triggering.
-        """
+    
+    def _detect_sudden_sprint(self, track_id: int) -> bool:
+        """Detect sudden speed increase."""
         vh = self.velocity_history.get(track_id)
         if not vh or len(vh) < 3:
             return False
-
-        vals = np.array([entry['v'] for entry in list(vh)[-window:]], dtype=float)
-        if vals.size < 3:
-            return False
-
-        baseline = float(np.median(vals[:-1]))
-        current = float(vals[-1])
-        thr = float(self.thresholds.get('speed_change_threshold', 2.0))
-        abs_min = float(self.cfg.get('min_sprint_velocity_px', 8.0))
-
-        if baseline < 1e-3:
-            return current > max(abs_min, thr)
-
-        if current > max(abs_min, baseline * thr):
-            return True
-        return False
-
-    def _compute_sneak_score(self, metrics: Dict[str, float], seq: List[Dict[str, Any]]) -> float:
-        """Compute a sneak/crouched gait score combining posture and slow, careful steps."""
+        
         try:
-            crouch = float(metrics.get('crouch_score', 0.0))
-            hes = float(metrics.get('hesitation_score', 0.0))
-            leg_spread = float(metrics.get('leg_spread', 0.0))
-
-            # average speed from recent velocities in stored histories if available
-            # fallback to estimation from seq centers
-            avg_v = 0.0
-            if hasattr(self, 'velocity_history') and seq:
-                # try to compute approximate velocity from keypoint sequence
-                centers = []
-                for entry in seq:
-                    k = entry.get('keypoints')
-                    if k is None:
-                        continue
-                    try:
-                        hip_center = (np.array(k[11][:2], dtype=float) + np.array(k[12][:2], dtype=float)) / 2.0
-                        centers.append(hip_center)
-                    except Exception:
-                        continue
-                if len(centers) > 1:
-                    speeds = [np.linalg.norm(centers[i] - centers[i-1]) for i in range(1, len(centers))]
-                    avg_v = float(np.mean(speeds))
-
-            # small avg_v (slow) increases sneak score
-            slow_factor = 1.0 - min(1.0, avg_v / max(1e-3, (self.cfg.get('sneak_expected_stride_px', 10.0))))
-
-            # leg spread small -> more likely to be sneak (tighter legs)
-            leg_factor = 1.0 - leg_spread
-
-            # combine: give weight to crouch and slowness and hesitation
-            score = 0.5 * crouch + 0.25 * slow_factor + 0.15 * hes + 0.10 * leg_factor
-            return max(0.0, min(1.0, float(score)))
+            vals = [e['v'] for e in list(vh)[-5:]]
+            if len(vals) < 3:
+                return False
+            
+            baseline = np.median(vals[:-1])
+            current = vals[-1]
+            
+            if current > max(8.0, baseline * self.thresholds['speed_change_threshold']):
+                return True
         except Exception:
-            return 0.0
-
-    def map_label_to_legacy(self, label: str) -> str:
-        """
-        Map new detailed labels to legacy (generic) labels for backward compatibility.
-
-        Example mappings:
-          'suspicious_crouching' -> 'suspicious'
-          'suspicious_multiple_factors' -> 'suspicious'
-        """
-        mapping = {
-            'suspicious_crouching': 'suspicious',
-            'suspicious_face_concealment': 'suspicious',
-            'suspicious_hands_hidden': 'suspicious',
-            'suspicious_multiple_factors': 'suspicious',
-            'suspicious_crouching_multiple': 'suspicious'
-        }
-        return mapping.get(label, label)
+            pass
+        
+        return False
+    
+    def _detect_stalking_in_sequence(self, track_id: int) -> bool:
+        """Detect if this track is stalking another (from history)."""
+        # Simplified version - checks if maintaining consistent distance to another track
+        hist = self.position_history.get(track_id)
+        if not hist or len(hist) < 10:
+            return False
+        
+        # Check against other tracks
+        for other_id, other_hist in self.position_history.items():
+            if other_id == track_id or len(other_hist) < 10:
+                continue
+            
+            try:
+                # Get recent positions
+                my_pos = [e['pos'] for e in list(hist)[-10:]]
+                their_pos = [e['pos'] for e in list(other_hist)[-10:]]
+                
+                if len(my_pos) != len(their_pos):
+                    continue
+                
+                distances = [np.linalg.norm(m - t) for m, t in zip(my_pos, their_pos)]
+                mean_dist = np.mean(distances)
+                std_dist = np.std(distances)
+                
+                min_dist, max_dist = self.thresholds['stalking_distance_range']
+                if min_dist < mean_dist < max_dist and std_dist < 0.2 * mean_dist:
+                    return True
+            except Exception:
+                continue
+        
+        return False
+    
+    # ==================== GROUP ANALYSIS HELPERS ====================
     
     def _compute_pairwise_distances(self, positions: np.ndarray) -> np.ndarray:
-        """Compute distances between all pairs of positions."""
+        """Compute pairwise distances."""
         n = len(positions)
         distances = []
         for i in range(n):
             for j in range(i+1, n):
-                dist = np.linalg.norm(positions[i] - positions[j])
-                distances.append(dist)
+                distances.append(np.linalg.norm(positions[i] - positions[j]))
         return np.array(distances) if distances else np.array([])
     
+    def _compute_movement_alignment(self, track_ids: List[int]) -> float:
+        """Compute how aligned group movement is."""
+        try:
+            dirs = []
+            for tid in track_ids:
+                hist = list(self.position_history.get(tid, []))
+                if len(hist) >= 5:
+                    vec = hist[-1]['pos'] - hist[-5]['pos']
+                    norm = np.linalg.norm(vec)
+                    if norm > 1e-3:
+                        dirs.append(vec / norm)
+            
+            if len(dirs) >= 2:
+                dots = [np.dot(dirs[i], dirs[j]) 
+                       for i in range(len(dirs)) 
+                       for j in range(i+1, len(dirs))]
+                alignment = np.mean(dots)
+                return max(0.0, min(1.0, (alignment + 1.0) / 2.0))
+        except Exception:
+            pass
+        
+        return 0.0
+    
     def _detect_linear_formation(self, positions: np.ndarray) -> float:
-        """Detect if people form a line (blocking behavior)."""
+        """Detect linear formation (blocking)."""
         if len(positions) < 3:
             return 0.0
         
-        # Fit line and measure deviation
-        from numpy.linalg import svd
-        centered = positions - np.mean(positions, axis=0)
-        _, _, vh = svd(centered)
-        primary_axis = vh[0]
-        
-        # Project points onto line and measure perpendicular distances
-        projections = centered @ primary_axis[:, np.newaxis]
-        reconstructed = projections @ primary_axis[np.newaxis, :]
-        deviations = np.linalg.norm(centered - reconstructed, axis=1)
-        
-        # Lower deviation = more linear
-        avg_deviation = np.mean(deviations)
-        return max(0.0, 1.0 - avg_deviation / 50.0)
+        try:
+            from numpy.linalg import svd
+            centered = positions - np.mean(positions, axis=0)
+            _, _, vh = svd(centered)
+            primary_axis = vh[0]
+            
+            projections = centered @ primary_axis[:, np.newaxis]
+            reconstructed = projections @ primary_axis[np.newaxis, :]
+            deviations = np.linalg.norm(centered - reconstructed, axis=1)
+            
+            avg_deviation = np.mean(deviations)
+            return max(0.0, 1.0 - avg_deviation / 50.0)
+        except Exception:
+            return 0.0
     
     def _detect_circle_formation(self, positions: np.ndarray) -> float:
-        """Detect if people surround a center point."""
+        """Detect circle formation (surrounding)."""
         if len(positions) < 4:
             return 0.0
         
-        center = np.mean(positions, axis=0)
-        distances = [np.linalg.norm(p - center) for p in positions]
-        std_dev = np.std(distances)
-        mean_dist = np.mean(distances)
-        
-        # Low variance in distances = circular
-        circularity = 1.0 - min(1.0, std_dev / max(1, mean_dist))
-        return circularity
+        try:
+            center = np.mean(positions, axis=0)
+            distances = [np.linalg.norm(p - center) for p in positions]
+            std_dev = np.std(distances)
+            mean_dist = np.mean(distances)
+            
+            circularity = 1.0 - min(1.0, std_dev / max(1, mean_dist))
+            return circularity
+        except Exception:
+            return 0.0
     
     def _detect_stalking_pattern(self, tracks_dict: Dict[int, Dict]) -> bool:
-        """Detect if one person maintains fixed distance behind another."""
-        # Use per-track historical positions (if present in self.position_history) to detect
-        # consistent trailing behavior over a short window.
+        """Detect stalking in group."""
         track_ids = list(tracks_dict.keys())
         if len(track_ids) < 2:
             return False
-
-        window = 10
-        min_dist, max_dist = self.thresholds.get('stalking_distance_range', (30, 100))
-
-        for i in range(len(track_ids)):
-            for j in range(len(track_ids)):
-                if i == j:
-                    continue
-                tid_a = track_ids[i]
-                tid_b = track_ids[j]
-
-                hist_a = list(self.position_history.get(tid_a, []))
-                hist_b = list(self.position_history.get(tid_b, []))
-
-                # Need recent history for both
-                if len(hist_a) < window or len(hist_b) < window:
-                    continue
-
-                # align by most recent frames: take last `window` entries
-                seq_a = hist_a[-window:]
-                seq_b = hist_b[-window:]
-
-                # compute relative vectors b->a for each aligned time step
-                rel_dists = []
-                projections = []
-                for k in range(window):
-                    pa = seq_a[k]['pos']
-                    pb = seq_b[k]['pos']
-                    rel = pa - pb
-                    dist = np.linalg.norm(rel)
-                    rel_dists.append(dist)
-
-                    # estimate motion direction of b at this window (use next/prev if available)
-                    if k > 0:
-                        prev_pb = seq_b[k-1]['pos']
-                    else:
-                        prev_pb = seq_b[k]['pos']
-                    motion = pb - prev_pb
-                    if np.linalg.norm(motion) > 1e-3:
-                        # projection of relative vector onto negative motion (behind)
-                        dir_norm = motion / (np.linalg.norm(motion) + 1e-6)
-                        proj = np.dot(rel, -dir_norm)
-                        projections.append(proj)
-
-                if len(rel_dists) < window:
-                    continue
-
-                mean_dist = float(np.mean(rel_dists))
-                std_dist = float(np.std(rel_dists))
-
-                # require mean distance within stalking range and low variance (consistent following)
-                if mean_dist >= min_dist and mean_dist <= max_dist and std_dist < (0.25 * mean_dist):
-                    # check projection consistency: most projections should be positive (i.e., a is behind b)
-                    if projections:
-                        pos_count = sum(1 for p in projections if p > 0)
-                        if pos_count / float(len(projections)) > 0.75:
-                            return True
-
+        
+        for tid in track_ids:
+            if self._detect_stalking_in_sequence(tid):
+                return True
+        
         return False
-
+    
     def _detect_decoy_pattern(self, tracks_dict: Dict[int, Dict]) -> bool:
-        """Detect a decoy pattern: one loiterer while another approaches a nearby target quickly.
-
-        Heuristic:
-          - Identify candidates that have low movement (loiterers) over a short window.
-          - Identify other tracks that show a recent velocity increase and whose distance
-            to the loiterer decreases rapidly.
-        """
+        """Detect decoy pattern (one loiters, another approaches)."""
         if len(tracks_dict) < 2:
             return False
-
-        window = 10
-        min_approach_speed = float(self.cfg.get('decoy_min_approach_speed_px', 5.0))
-        close_dist = float(self.cfg.get('decoy_close_distance_px', 60.0))
-
-        for tid_loiter, data_loiter in tracks_dict.items():
-            hist_loiter = list(self.position_history.get(tid_loiter, []))
-            if len(hist_loiter) < window:
-                continue
-
-            # compute loiter displacement
-            pos_seq = np.array([e['pos'] for e in hist_loiter[-window:]])
-            disp = np.linalg.norm(pos_seq[-1] - pos_seq[0])
-            if disp > 30:  # not loitering if moved a lot
-                continue
-
-            # check other tracks for approach
-            for tid_other, data_other in tracks_dict.items():
-                if tid_other == tid_loiter:
+        
+        try:
+            for tid_loiter, data_loiter in tracks_dict.items():
+                hist_loiter = list(self.position_history.get(tid_loiter, []))
+                if len(hist_loiter) < 10:
                     continue
-                hist_other = list(self.position_history.get(tid_other, []))
-                if len(hist_other) < window:
+                
+                # Check if loitering
+                pos_seq = [e['pos'] for e in hist_loiter[-10:]]
+                disp = np.linalg.norm(pos_seq[-1] - pos_seq[0])
+                if disp > 30:
                     continue
-
-                # recent speed change
-                speeds = [e['v'] for e in self.velocity_history.get(tid_other, [])][-window:]
-                if len(speeds) < 3:
-                    continue
-                if np.median(speeds[:-1]) < 1e-3:
-                    speed_ratio = speeds[-1] / (np.median(speeds[:-1]) + 1e-6)
-                else:
-                    speed_ratio = speeds[-1] / (np.median(speeds[:-1]) + 1e-6)
-
-                if speeds[-1] < min_approach_speed and speed_ratio < 1.5:
-                    continue
-
-                # check distance decrease to loiterer
-                pos_loiter = hist_loiter[-window:]
-                pos_other = hist_other[-window:]
-                # compare last and earlier distances
-                earlier_dist = np.linalg.norm(pos_other[0]['pos'] - pos_loiter[0]['pos'])
-                later_dist = np.linalg.norm(pos_other[-1]['pos'] - pos_loiter[-1]['pos'])
-                if earlier_dist - later_dist > 40 and later_dist < close_dist:
-                    return True
-
+                
+                # Check if another track is approaching
+                for tid_other, data_other in tracks_dict.items():
+                    if tid_other == tid_loiter:
+                        continue
+                    
+                    hist_other = list(self.position_history.get(tid_other, []))
+                    vel_hist = list(self.velocity_history.get(tid_other, []))
+                    
+                    if len(hist_other) < 10 or len(vel_hist) < 5:
+                        continue
+                    
+                    # Check speed increase
+                    recent_speed = vel_hist[-1]['v']
+                    if recent_speed < 5.0:
+                        continue
+                    
+                    # Check distance decrease
+                    earlier_dist = np.linalg.norm(
+                        hist_other[-10]['pos'] - hist_loiter[-10]['pos']
+                    )
+                    later_dist = np.linalg.norm(
+                        hist_other[-1]['pos'] - hist_loiter[-1]['pos']
+                    )
+                    
+                    if earlier_dist - later_dist > 40 and later_dist < 60:
+                        return True
+        except Exception:
+            pass
+        
         return False
-
-    def _detect_normal_gait(self, metrics: Dict[str, float], seq: List[Dict[str, Any]]) -> float:
-        """Compute a normality score [0..1] for a gait sequence.
-
-        Criteria (weighted):
-          - stride consistency and sufficient stride length
-          - coordinated arm swing
-          - upright posture (low crouch_score, low aggressive stance)
-          - predictable trajectory (low path_deviation and low hesitation)
-        """
-        try:
-            # default weights
-            w_stride = 0.35
-            w_arm = 0.25
-            w_posture = 0.20
-            w_trajectory = 0.20
-
-            # --- stride metrics ---
-            ankle_positions_l = []
-            ankle_positions_r = []
-            for entry in seq:
-                k = entry.get('keypoints')
-                if k is None:
-                    continue
-                try:
-                    ankle_positions_l.append(np.array(k[15][:2], dtype=float))
-                    ankle_positions_r.append(np.array(k[16][:2], dtype=float))
-                except Exception:
-                    continue
-
-            stride_mean = 0.0
-            stride_var_norm = 1.0
-            if len(ankle_positions_l) > 3 and len(ankle_positions_r) > 3:
-                l_moves = [np.linalg.norm(ankle_positions_l[i] - ankle_positions_l[i-1]) for i in range(1, len(ankle_positions_l))]
-                r_moves = [np.linalg.norm(ankle_positions_r[i] - ankle_positions_r[i-1]) for i in range(1, len(ankle_positions_r))]
-                avg_stride = float((np.mean(l_moves) + np.mean(r_moves)) / 2.0)
-                stride_std = float(np.std(l_moves + r_moves)) if (l_moves + r_moves) else 0.0
-                stride_mean = avg_stride
-                stride_var_norm = stride_std / max(1e-3, avg_stride)
-
-            # expected stride (roughly proportional to height)
-            if len(person_heights := [h for h in getattr(self, '_last_person_heights', [])]) > 0:
-                mean_height = np.mean(person_heights)
-            else:
-                mean_height = 80.0
-            expected_stride = max(1.0, mean_height * 0.15)
-
-            # stride_score: 1.0 when stride close to expected and low variance
-            stride_len_score = min(1.0, stride_mean / expected_stride) if expected_stride > 0 else 0.0
-            stride_consistency = max(0.0, 1.0 - min(1.0, stride_var_norm))
-            stride_score = 0.6 * stride_len_score + 0.4 * stride_consistency
-
-            # --- arm swing --- compute average wrist-shoulder distance
-            swings = []
-            for entry in seq:
-                k = entry.get('keypoints')
-                if k is None:
-                    continue
-                try:
-                    left_wrist = np.array(k[9][:2], dtype=float)
-                    left_sh = np.array(k[5][:2], dtype=float)
-                    right_wrist = np.array(k[10][:2], dtype=float)
-                    right_sh = np.array(k[6][:2], dtype=float)
-                    swings.append(np.linalg.norm(left_wrist - left_sh))
-                    swings.append(np.linalg.norm(right_wrist - right_sh))
-                except Exception:
-                    continue
-            avg_swing = float(np.mean(swings)) if swings else 0.0
-            expected_swing = max(1.0, expected_stride * 0.4)
-            arm_score = min(1.0, avg_swing / expected_swing)
-
-            # --- posture --- use crouch_score and average aggressive stance score
-            crouch_score = float(metrics.get('crouch_score', 0.0))
-            # aggressive average across sequence
-            aggr_scores = []
-            for entry in seq:
-                k = entry.get('keypoints')
-                if k is None:
-                    continue
-                try:
-                    aggr_scores.append(self._detect_aggressive_stance(np.array(k)))
-                except Exception:
-                    continue
-            aggr_avg = float(np.mean(aggr_scores)) if aggr_scores else 0.0
-            posture_score = (1.0 - crouch_score) * 0.7 + (1.0 - aggr_avg) * 0.3
-
-            # --- trajectory --- rely on existing metrics
-            path_dev = float(metrics.get('path_deviation', 0.0))
-            hesitation = float(metrics.get('hesitation_score', 0.0))
-            traj_score = max(0.0, 1.0 - min(1.0, path_dev / 0.2)) * (1.0 - hesitation)
-
-            # combine
-            normality = float(
-                w_stride * stride_score
-                + w_arm * arm_score
-                + w_posture * posture_score
-                + w_trajectory * traj_score
-            )
-
-            return max(0.0, min(1.0, normality))
-        except Exception:
-            return 0.0
-
-    def _compute_suspicious_score(self, metrics: Dict[str, float], behaviors: List[str]) -> float:
-        """Combine suspicious metrics into a single score [0..1].
-
-        Weights are tuned to prefer strong indicators like stop-start and camera avoidance,
-        while still including path deviation, hesitation, and leg spread.
-        """
-        try:
-            w_stop = 0.3
-            w_path = 0.25
-            w_leg = 0.2
-            w_hes = 0.15
-            w_cam = 0.1
-
-            stop = float(metrics.get('stop_start_score', 0.0))
-            path = float(metrics.get('path_deviation', 0.0))
-            leg = float(metrics.get('leg_spread', 0.0))
-            hes = float(metrics.get('hesitation_score', 0.0))
-            cam = float(metrics.get('camera_avoidance_score', 0.0))
-
-            score = w_stop * stop + w_path * path + w_leg * leg + w_hes * hes + w_cam * cam
-
-            # boost if specific suspicious behaviors are present
-            if 'erratic_path' in behaviors or 'camera_avoidance' in behaviors:
-                score = min(1.0, score + 0.1)
-            if 'stop_start' in behaviors and 'erratic_path' in behaviors:
-                score = min(1.0, score + 0.15)
-
-            return max(0.0, min(1.0, float(score)))
-        except Exception:
-            return 0.0
