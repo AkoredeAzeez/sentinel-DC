@@ -762,6 +762,10 @@ def main():
                                         obj['pose_keypoints'] = frame_kpts
                                         obj['pose_confidence'] = entry.get('confidence', 1.0)
                                         
+                                        # Debug: print when pose keypoints are attached for track 1
+                                        if tid == 1:
+                                            print(f"[POSE] Frame {frame_idx}: Attached keypoints to track 1")
+                                        
                                         # Collect pose data per ID
                                         pose_data[tid].append({
                                             'keypoints': frame_kpts.tolist() if hasattr(frame_kpts, 'tolist') else frame_kpts,

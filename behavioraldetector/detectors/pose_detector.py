@@ -148,6 +148,10 @@ class PoseAnalysisDetector(BaseDetector):
             if confidence >= self.confidence_threshold and category != 'normal':
                 event_type = self.gait_category_to_event.get(category, 'suspicious_behavior')
                 
+                # Debug print for emergency events
+                if category == 'emergency':
+                    print(f"[FALL DETECTED] Track {tid}: {description} (conf: {confidence:.3f})")
+                
                 events.append(DetectionEvent(
                     event_type=event_type,
                     confidence=confidence,
