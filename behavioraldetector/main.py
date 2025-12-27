@@ -927,8 +927,7 @@ def main():
                     event_type = e.get('type')
                     added = bm.add_active_alert((msg, track_ids), event_type)
                     if added:
-                        # print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
-                        pass
+                        print(f"[FRAME {frame_idx}] [ALERT] {msg} - {e.get('description', '')}")
             
             # Remove alerts for tracks no longer in frame
             current_ids = {obj['track_id'] for obj in tracked}

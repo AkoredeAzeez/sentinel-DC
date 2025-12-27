@@ -3,7 +3,7 @@
 debug_overlay: true
 display_scale: 1.0
 frame_rate_override: 0
-input: ./samples/collapse.mp4
+input: ./samples/crawling.mp4
 pose:
   alert_cooldown: 2.0
   confidence_threshold: 0.3

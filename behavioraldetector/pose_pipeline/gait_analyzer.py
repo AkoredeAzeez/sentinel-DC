@@ -876,28 +876,45 @@ class AdvancedGaitAnalyzer:
             return False
     
     def _detect_body_orientation_state(self, k: np.ndarray) -> Optional[str]:
-        """Detect lying/crawling."""
         try:
-            shoulders = (k[5, :2] + k[6, :2]) / 2
-            hips = (k[11, :2] + k[12, :2]) / 2
+            shoulders = (k[5][:2] + k[6][:2]) / 2
+            hips = (k[11][:2] + k[12][:2]) / 2
+            wrists = (k[9][:2] + k[10][:2]) / 2
+            knees = (k[13][:2] + k[14][:2]) / 2
+            
             spine_vec = shoulders - hips
+            spine_angle = np.arccos(
+                np.clip(np.abs(spine_vec[1]) / np.linalg.norm(spine_vec), 0, 1)
+            ) * 180 / np.pi
             
-            if np.linalg.norm(spine_vec) < 10:
-                return None
-            
-            spine_u = spine_vec / np.linalg.norm(spine_vec)
-            angle = np.arccos(np.clip(np.dot(spine_u, [0, -1]), -1, 1)) * 180 / np.pi
-            
-            if angle > 60:
-                wrist_y = (k[9, 1] + k[10, 1]) / 2
-                hip_y = hips[1]
-                if wrist_y > (hip_y - 20):
-                    return 'crawling'
-                return 'lying_motionless'
-            
-            return None
+            if spine_angle > 60:  # Horizontal spine
+                
+                # Check if limbs are supporting (crawling) vs lying
+                # In crawling: wrists AND knees are on ground (high Y values)
+                # In lying: body is flat, minimal limb support
+                
+                # CORRECT CHECK: Are hands and knees below torso?
+                torso_y = (shoulders[1] + hips[1]) / 2
+                
+                hands_on_ground = wrists[1] > torso_y + 50  # Below torso
+                knees_on_ground = knees[1] > torso_y + 50   # Below torso
+                
+                # Check if elbows are bent (supporting weight)
+                left_elbow = k[7][:2]
+                right_elbow = k[8][:2]
+                elbows_y = (left_elbow[1] + right_elbow[1]) / 2
+                elbows_bent = abs(elbows_y - wrists[1]) > 30  # Vertical gap
+                
+                if hands_on_ground and knees_on_ground and elbows_bent:
+                    print("Crawling detected!")
+                    return 'crawling'  # ✓ Four-point support
+                else:
+                    return 'lying_motionless'  # Flat on ground
+                    
         except Exception:
-            return None
+            pass
+        
+        return None
     
     def _detect_fall_stumble(self, seq: List[Dict[str, Any]]) -> Dict[str, float]:
         """Detect falls and stumbles from vertical body motion."""
