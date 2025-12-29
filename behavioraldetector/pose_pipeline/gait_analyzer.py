@@ -6,10 +6,16 @@ FIXED VERSION - Returns clean 4-category classifications:
 - Gait: 'normal', 'suspicious', 'criminal', 'emergency'
 - Pose: 'neutral', 'suspicious', 'emergency', 'coordinated'
 - Group: 'neutral', 'suspicious', 'coordinated'
+
+COORDINATE-AWARE: Uses the coordinate system configuration to correctly 
+interpret "up", "down", "above", "below" regardless of image coordinate convention.
 """
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Tuple, Optional
 import numpy as np
+
+# Import coordinate system for correct spatial comparisons
+from pose_pipeline.coordinate_system import get_default_coordinator, CoordinateConfig
 
 
 class AdvancedGaitAnalyzer:
@@ -23,6 +29,9 @@ class AdvancedGaitAnalyzer:
         """
         self.cfg = cfg or {}
         self.external_gait_classifier = external_gait_classifier
+        
+        # Coordinate system for spatial reasoning
+        self._coord: Optional[CoordinateConfig] = None
         
         if self.external_gait_classifier is not None:
             model_name = getattr(self.external_gait_classifier, 'model_name', None)
@@ -60,6 +69,65 @@ class AdvancedGaitAnalyzer:
         
         # Track person heights for normalization
         self._person_heights = deque(maxlen=100)
+    
+    # ==================== COORDINATE SYSTEM HELPERS ====================
+    
+    @property
+    def coord(self) -> CoordinateConfig:
+        """Get the coordinate system configuration (lazy load)."""
+        if self._coord is None:
+            self._coord = get_default_coordinator()
+        return self._coord
+    
+    def is_above(self, point1: Tuple[float, float], point2: Tuple[float, float]) -> bool:
+        """
+        Check if point1 is PHYSICALLY ABOVE point2 using coordinate system.
+        Works correctly regardless of whether Y increases up or down.
+        """
+        return self.coord.is_above(point1, point2)
+    
+    def is_below(self, point1: Tuple[float, float], point2: Tuple[float, float]) -> bool:
+        """Check if point1 is PHYSICALLY BELOW point2."""
+        return self.coord.is_below(point1, point2)
+    
+    def vertical_distance(self, point1: Tuple[float, float], point2: Tuple[float, float]) -> float:
+        """
+        Get the signed vertical distance from point1 to point2.
+        Positive = point2 is above point1.
+        """
+        return self.coord.vertical_distance(point1, point2)
+    
+    def get_spine_angle(self, keypoints: np.ndarray) -> float:
+        """
+        Calculate the spine angle from vertical (0° = upright, 90° = horizontal).
+        Uses coordinate system to correctly determine "vertical".
+        """
+        try:
+            shoulders = (keypoints[5][:2] + keypoints[6][:2]) / 2
+            hips = (keypoints[11][:2] + keypoints[12][:2]) / 2
+            return self.coord.spine_angle(shoulders, hips)
+        except Exception:
+            return 0.0  # Default to upright if calculation fails
+    
+    def is_upright(self, keypoints: np.ndarray, threshold_deg: float = 30) -> bool:
+        """Check if person is standing upright (spine angle < threshold from vertical)."""
+        try:
+            shoulders = (keypoints[5][:2] + keypoints[6][:2]) / 2
+            hips = (keypoints[11][:2] + keypoints[12][:2]) / 2
+            return self.coord.is_upright(shoulders, hips, threshold_deg)
+        except Exception:
+            return True  # Default to upright if calculation fails
+    
+    def is_horizontal(self, keypoints: np.ndarray, threshold_deg: float = 60) -> bool:
+        """Check if person is lying down (spine angle > threshold from vertical)."""
+        try:
+            shoulders = (keypoints[5][:2] + keypoints[6][:2]) / 2
+            hips = (keypoints[11][:2] + keypoints[12][:2]) / 2
+            return self.coord.is_horizontal(shoulders, hips, threshold_deg)
+        except Exception:
+            return False  # Default to not horizontal if calculation fails
+    
+    # ==================== ANALYSIS METHODS ====================
     
     def analyze_all(self, track_id: int, keypoint_sequence: List[Dict[str, Any]], 
                    current_keypoints: np.ndarray = None, frame_num: int = 0, 
@@ -817,7 +885,8 @@ class AdvancedGaitAnalyzer:
         try:
             shoulders = (k[5][:2] + k[6][:2]) / 2
             hips = (k[11][:2] + k[12][:2]) / 2
-            shoulder_hip = abs(shoulders[1] - hips[1])
+            # Use vertical_distance for coordinate-aware measurement
+            shoulder_hip = abs(self.vertical_distance(tuple(shoulders), tuple(hips)))
             
             expected = person_height * self.thresholds['crouch_reference_fraction']
             normalized = shoulder_hip / max(1.0, expected)
@@ -826,11 +895,18 @@ class AdvancedGaitAnalyzer:
             return 0.0
     
     def _detect_arms_raised(self, k: np.ndarray, person_height: float) -> bool:
-        """Detect raised arms."""
+        """Detect raised arms using coordinate-aware comparison."""
         try:
-            shoulder_y = (k[5][1] + k[6][1]) / 2
+            shoulders = ((k[5][0] + k[6][0]) / 2, (k[5][1] + k[6][1]) / 2)
+            left_wrist = (k[9][0], k[9][1])
+            right_wrist = (k[10][0], k[10][1])
             threshold = person_height * self.normalized_thresholds['arms_raised_ratio']
-            return k[9][1] < shoulder_y - threshold or k[10][1] < shoulder_y - threshold
+            
+            # Check if either wrist is ABOVE shoulders by threshold amount
+            left_raised = self.vertical_distance(shoulders, left_wrist) > threshold
+            right_raised = self.vertical_distance(shoulders, right_wrist) > threshold
+            
+            return left_raised or right_raised
         except Exception:
             return False
     
@@ -876,38 +952,42 @@ class AdvancedGaitAnalyzer:
             return False
     
     def _detect_body_orientation_state(self, k: np.ndarray) -> Optional[str]:
+        """
+        Detect body orientation using coordinate-aware spine angle.
+        
+        Returns:
+            'lying_motionless' - Person is lying down flat
+            'crawling' - Person is on hands and knees
+            None - Person is upright or indeterminate
+        """
         try:
-            shoulders = (k[5][:2] + k[6][:2]) / 2
-            hips = (k[11][:2] + k[12][:2]) / 2
-            wrists = (k[9][:2] + k[10][:2]) / 2
-            knees = (k[13][:2] + k[14][:2]) / 2
+            # Use coordinate-aware spine angle calculation
+            spine_angle = self.get_spine_angle(k)
             
-            spine_vec = shoulders - hips
-            spine_angle = np.arccos(
-                np.clip(np.abs(spine_vec[1]) / np.linalg.norm(spine_vec), 0, 1)
-            ) * 180 / np.pi
-            
-            if spine_angle > 60:  # Horizontal spine
+            # If spine is near-horizontal (>60° from vertical)
+            if spine_angle > 60:
+                shoulders = (k[5][:2] + k[6][:2]) / 2
+                hips = (k[11][:2] + k[12][:2]) / 2
+                wrists = (k[9][:2] + k[10][:2]) / 2
+                knees = (k[13][:2] + k[14][:2]) / 2
+                torso = ((shoulders[0] + hips[0]) / 2, (shoulders[1] + hips[1]) / 2)
                 
-                # Check if limbs are supporting (crawling) vs lying
-                # In crawling: wrists AND knees are on ground (high Y values)
-                # In lying: body is flat, minimal limb support
-                
-                # CORRECT CHECK: Are hands and knees below torso?
-                torso_y = (shoulders[1] + hips[1]) / 2
-                
-                hands_on_ground = wrists[1] > torso_y + 50  # Below torso
-                knees_on_ground = knees[1] > torso_y + 50   # Below torso
+                # Use coordinate system to check if hands/knees are BELOW torso
+                # (physically below = on the ground for crawling)
+                hands_on_ground = self.is_below(tuple(wrists), torso)
+                knees_on_ground = self.is_below(tuple(knees), torso)
                 
                 # Check if elbows are bent (supporting weight)
                 left_elbow = k[7][:2]
                 right_elbow = k[8][:2]
-                elbows_y = (left_elbow[1] + right_elbow[1]) / 2
-                elbows_bent = abs(elbows_y - wrists[1]) > 30  # Vertical gap
+                elbows = ((left_elbow[0] + right_elbow[0]) / 2, (left_elbow[1] + right_elbow[1]) / 2)
+                
+                # Elbows should be between wrists and shoulders for crawling
+                elbows_bent = (self.is_below(tuple(elbows), tuple(shoulders)) and 
+                              self.is_above(tuple(elbows), tuple(wrists)))
                 
                 if hands_on_ground and knees_on_ground and elbows_bent:
-                    print("Crawling detected!")
-                    return 'crawling'  # ✓ Four-point support
+                    return 'crawling'  # Four-point support
                 else:
                     return 'lying_motionless'  # Flat on ground
                     
@@ -949,47 +1029,67 @@ class AdvancedGaitAnalyzer:
             ankle_y = np.array(ankle_y)
             knee_y = np.array(knee_y)
             
-            # 1. Sudden vertical drop (nose velocity spike)
+            # Get up direction from coordinate system
+            # In standard image coords: up = (0, -1), so moving "up" means Y decreasing
+            # In math coords: up = (0, 1), so moving "up" means Y increasing
+            up_sign = self.coord._up[1]  # -1 for image coords, +1 for math coords
+            
+            # 1. Sudden vertical drop (nose moving DOWN rapidly)
+            # In image coords: nose Y increasing = dropping down
+            # In math coords: nose Y decreasing = dropping down
             nose_vel_y = np.diff(nose_y)
-            sudden_drop = np.any(nose_vel_y > 80)  # Increased from 50 to 80
+            if up_sign < 0:
+                # Image coords: positive velocity = moving down
+                sudden_drop = np.any(nose_vel_y > 80)
+            else:
+                # Math coords: negative velocity = moving down
+                sudden_drop = np.any(nose_vel_y < -80)
             
             # 2. Body compression (vertical distance shrinking)
-            body_heights = ankle_y - hip_y
+            # This is distance between hip and ankle - should work either way
+            body_heights = np.abs(ankle_y - hip_y)
             if len(body_heights) > 5:
                 early_avg = np.mean(body_heights[:5])
                 late_avg = np.mean(body_heights[-5:])
                 compression = early_avg - late_avg
-                significant_compression = compression > 80  # Increased from 50 to 80
+                significant_compression = compression > 80
             else:
                 significant_compression = False
             
             # 3. Recovery pattern (down then up)
             if len(nose_y) > 10:
                 early_avg = np.mean(nose_y[:5])
-                middle_peak = np.max(nose_y[5:15]) if len(nose_y) > 15 else np.max(nose_y[5:])
                 late_avg = np.mean(nose_y[-5:])
                 
-                fall_recovery = (middle_peak > early_avg + 80 and  # Increased threshold
-                                late_avg < middle_peak - 50)  # Increased recovery
+                if up_sign < 0:
+                    # Image coords: recovery = nose Y was high (fallen), now low (standing)
+                    middle_peak = np.max(nose_y[5:15]) if len(nose_y) > 15 else np.max(nose_y[5:])
+                    fall_recovery = (middle_peak > early_avg + 80 and late_avg < middle_peak - 50)
+                else:
+                    # Math coords: recovery = nose Y was low (fallen), now high (standing)
+                    middle_trough = np.min(nose_y[5:15]) if len(nose_y) > 15 else np.min(nose_y[5:])
+                    fall_recovery = (middle_trough < early_avg - 80 and late_avg > middle_trough + 50)
             else:
                 fall_recovery = False
             
-            # 4. Velocity spike (sudden acceleration)
+            # 4. Velocity spike (sudden acceleration in any direction)
             velocities_y = np.abs(nose_vel_y)
             avg_vel = np.mean(velocities_y) if len(velocities_y) > 0 else 0
-            velocity_spike = np.max(velocities_y) > avg_vel * 5 if avg_vel > 0 else False  # Increased from 3 to 5
+            velocity_spike = np.max(velocities_y) > avg_vel * 5 if avg_vel > 0 else False
             
-            # 5. Knee flexion (knees moving up toward torso during stumble)
+            # 5. Knee flexion - knees moving ABOVE hips (coordinate-aware)
             knee_flexion = False
             if len(knee_y) > 5 and len(hip_y) > 5:
                 for i in range(len(knee_y)):
-                    if knee_y[i] < hip_y[i] + 50:  # Knee above hip (flexed)
+                    knee_pt = (0, knee_y[i])
+                    hip_pt = (0, hip_y[i])
+                    if self.is_above(knee_pt, hip_pt):  # Use coordinate-aware check
                         knee_flexion = True
                         break
             
             # 6. Arm extension (balance recovery)
             arm_extension = False
-            for entry in seq[-5:]:  # Check recent frames
+            for entry in seq[-5:]:
                 k = entry.get('keypoints')
                 if k is None:
                     continue

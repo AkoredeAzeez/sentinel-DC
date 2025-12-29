@@ -20,6 +20,13 @@ import json
 from collections import defaultdict
 # Optional pose pipeline - imported lazily when enabled to avoid loading model unnecessarily
 
+# Import coordinate system for pose analysis
+from pose_pipeline.coordinate_system import (
+    CoordinateConfig, 
+    get_coordinator, 
+    set_default_coordinator,
+)
+
 # Import gait inference (lazy import to avoid loading if not used)
 try:
     from live_inference import LiveGaitInference, GaitGallery
@@ -119,6 +126,115 @@ def create_exclusion_zone_flow(video_source, frame_width, frame_height):
 
     print(f"Exclusion zone created with {len(points)} points; items excluded: {selected_items}")
     return {'points': points, 'items': selected_items}
+
+
+def setup_coordinate_system(frame_width: int, frame_height: int, video_source=None) -> CoordinateConfig:
+    """
+    Setup coordinate system for pose detection using 3D visual editor.
+    
+    Opens an interactive 3D axis editor where you can:
+    - Rotate X, Y, Z axes using mouse drag or keyboard
+    - Click on video to set reference points
+    - Save the configuration for consistent pose detection
+    
+    Args:
+        frame_width: Video frame width
+        frame_height: Video frame height
+        video_source: Video source for reference frame
+        
+    Returns:
+        Configured CoordinateConfig instance
+    """
+    print("\n" + "=" * 60)
+    print("3D COORDINATE SYSTEM SETUP")
+    print("=" * 60)
+    print(f"Frame dimensions: {frame_width}x{frame_height}")
+    print()
+    print("The coordinate system defines what X, Y, Z axes mean in your video.")
+    print("This is crucial for accurate pose and fall detection.")
+    print()
+    print("  X (Red)   : Left/Right direction")
+    print("  Y (Green) : Up/Down direction") 
+    print("  Z (Blue)  : Depth (toward/away from camera)")
+    print()
+    print("Options:")
+    print("  1. Use STANDARD image coordinates (quick)")
+    print("     - X: right, Y: down, Z: toward camera")
+    print()
+    print("  2. Open 3D VISUAL EDITOR (recommended)")
+    print("     - Rotate axes interactively")
+    print("     - Click to set reference points")
+    print("     - See live 3D axis preview")
+    print()
+    
+    choice = input("Select option (1-2, default=2): ").strip() or "2"
+    
+    coord = None
+    
+    if choice == "1":
+        coord = get_coordinator('image')
+        print("\nUsing STANDARD IMAGE coordinates:")
+        print("  - X: positive = right")
+        print("  - Y: positive = down (up has smaller Y)")
+        print("  - Z: positive = toward camera")
+    
+    elif choice == "2":
+        # 3D Visual editor
+        coord = _run_3d_visual_editor(video_source, frame_width, frame_height)
+        if coord is None:
+            print("\nVisual editor cancelled, using standard coordinates")
+            coord = get_coordinator('image')
+    
+    else:
+        print("\nInvalid choice, using standard image coordinates")
+        coord = get_coordinator('image')
+    
+    # Store frame dimensions in coordinator
+    coord.frame_width = frame_width
+    coord.frame_height = frame_height
+    
+    # Set as global default
+    set_default_coordinator(coord)
+    
+    print("\n" + coord.describe())
+    
+    return coord
+
+
+def _run_3d_visual_editor(video_source, frame_width: int, frame_height: int) -> CoordinateConfig:
+    """
+    Run the 3D visual coordinate editor.
+    
+    Returns:
+        CoordinateConfig if saved, None if cancelled
+    """
+    if video_source is None:
+        print("No video source available for visual editor")
+        return None
+    
+    try:
+        from pose_pipeline.visual_coordinate_editor import Visual3DCoordinateEditor, axis_state_to_config
+        from pose_pipeline.coordinate_system import set_default_3d_coordinator
+        
+        editor = Visual3DCoordinateEditor(video_source, frame_width, frame_height)
+        state = editor.run()
+        
+        if state:
+            # Convert to 3D config and save
+            config_3d = axis_state_to_config(state)
+            set_default_3d_coordinator(config_3d)
+            # Return 2D config for compatibility
+            return config_3d.to_2d_config()
+        return None
+        
+    except ImportError as e:
+        print(f"Could not load 3D visual editor: {e}")
+        return None
+    except Exception as e:
+        print(f"3D visual editor error: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
 
 
 def initialize_behavior_manager(cfg, fps, has_doors, geofence_points, frame_width, frame_height, security_mode):
@@ -249,8 +365,12 @@ def main():
     if pose_resp in ['y', 'yes']:
         enable_pose = True
         print("Pose detection enabled - will analyze human poses for suspicious behaviors")
+        
+        # Setup coordinate system for pose analysis
+        coord_system = setup_coordinate_system(frame_width, frame_height, cfg['input'])
     else:
         print("Pose detection disabled - will use movement and proximity analysis only")
+        coord_system = None
     
     # Initialize output video writer
     output_path = 'output_detected.mp4'
@@ -376,6 +496,8 @@ def main():
     logger.info(f"Exclusion zones: {'Active' if exclusion_data else 'Inactive'}")
     logger.info(f"Detection classes: {'All classes' if detect_classes != [0] else 'Humans only'}")
     logger.info(f"Pose detection: {'Enabled' if enable_pose else 'Disabled'}")
+    if enable_pose and coord_system:
+        logger.info(f"Coordinate system: Up={tuple(coord_system._up.round(2))}, Right={tuple(coord_system._right.round(2))}")
     logger.info(f"Output: {output_path}")
     
     # Show detector configuration summary
