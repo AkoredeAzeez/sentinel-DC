@@ -1,5 +1,6 @@
-from typing import Any, Dict, List, Tuple
-from collections import defaultdict
+#sudden movement
+from typing import Any, Dict, List, Tuple, Optional
+from collections import defaultdict, deque
 
 import cv2
 from cv2.typing import MatLike
@@ -11,38 +12,64 @@ from .timer import Timer
 Velocity = Tuple[float, float]
 
 class SuddenMovementDetector(BaseDetector):
+    """
+    Detects sudden movements by analyzing acceleration of tracked objects.
+    
+    Core Concept:
+    - Tracks position over time for each person
+    - Calculates instantaneous velocity (speed + direction)
+    - Detects when velocity changes rapidly (high acceleration)
+    - Acceleration above threshold = sudden movement detected
+    
+    Key Innovation: Uses acceleration (change in velocity) rather than 
+    absolute speed, so it works for both slow walkers and fast walkers.
+    """
     def __init__(self, config: Dict[str, Any], timer: Timer):
         super().__init__(config, timer)
         self.cfg = config.get('sudden_movement', {})
         if not self.cfg:
             raise Warning("SuddenMovementDetector configuration missing 'sudden_movement' section.")
 
-        self.normal_window_sec = self.cfg.get('normal_window_sec', 2.0)
-        self.sudden_window_sec = self.cfg.get('sudden_window_sec', 0.5)
-        self.base_speed_change_multiplier = self.cfg.get('base_speed_change_multiplier', 3.5)  # Base multiplier at reference bbox size
-        self.grace_period_sec = self.cfg.get('grace_period_sec', 0.5)
-        self.base_min_walking_speed = self.cfg.get('base_min_walking_speed', 50)  # ~1.5 m/s in pixels at reference size
-        self.min_detectable_speed = self.cfg.get('min_detectable_speed', 5)  # Ignore noise below this (idle movement)
+        # Acceleration-based detection parameters
+        self.acceleration_threshold = self.cfg.get('acceleration_threshold', 30)  # px/s² for pixel mode
+        self.acceleration_threshold_mps2 = self.cfg.get('acceleration_threshold_mps2', 3.0)  # m/s² for real-world mode
         
-        # Bbox size-based threshold adjustment
-        self.min_bbox_size = self.cfg.get('min_bbox_size', 50)  # Small bbox (far away)
-        self.max_bbox_size = self.cfg.get('max_bbox_size', 300)  # Large bbox (close up)
-        self.multiplier_range = self.cfg.get('multiplier_range', 0.5)  # Range around base multiplier
+        # Window for calculating instantaneous velocity (smaller = more responsive)
+        self.velocity_window_sec = self.cfg.get('velocity_window_sec', 0.2)  # 200ms windows
         
-        # Size-aware settings
-        self.use_size_normalization = self.cfg.get('use_size_normalization', True)
-        self.reference_bbox_size = self.cfg.get('reference_bbox_size', 100.0)  # Reference bbox diagonal in pixels
+        # Minimum speed to avoid noise from stationary objects
+        self.min_speed_threshold = self.cfg.get('min_speed_threshold', 10)  # px/s
+        self.min_speed_threshold_mps = self.cfg.get('min_speed_threshold_mps', 0.2)  # m/s
         
-        # Depth-aware settings
+        # Smoothing and noise reduction
+        self.use_median_filtering = self.cfg.get('use_median_filtering', True)
+        self.median_window_size = self.cfg.get('median_window_size', 5)
+        
+        # Cooldown to prevent repeated alerts for same event
+        self.cooldown_sec = self.cfg.get('cooldown_sec', 2.0)
+        
+        # Minimum frames needed for reliable detection
+        self.min_history_frames = self.cfg.get('min_history_frames', 5)
+        
+        # Distance-based threshold scaling
+        self.scale_threshold_by_distance = self.cfg.get('scale_threshold_by_distance', False)
+        self.near_distance_px = self.cfg.get('near_distance_px', 200)  # bbox diagonal
+        self.far_distance_px = self.cfg.get('far_distance_px', 50)
+        self.distance_scale_factor = self.cfg.get('distance_scale_factor', 2.0)  # Far objects need less acceleration
+        
+        # Use real-world velocities if depth is available
         self.use_real_world_velocities = self.cfg.get('use_real_world_velocities', self.depth_enabled)
-        if self.use_real_world_velocities:
-            self.min_detectable_speed_mps = self.cfg.get('min_detectable_speed_mps', 0.1)  # m/s
-
-        self.position_history = defaultdict(list)
-        self.depth_history = defaultdict(list)
-        self.min_positions = self.timer.seconds_to_frames(
-            self.normal_window_sec + self.sudden_window_sec
-        )
+        
+        # History tracking - dynamically sized based on FPS
+        self.history_duration_sec = self.cfg.get('history_duration_sec', 1.0)  # Keep 1 second of history
+        max_position_history = max(30, self.timer.seconds_to_frames(self.history_duration_sec))
+        max_velocity_history = max(15, max_position_history // 2)
+        
+        self.position_history = defaultdict(lambda: deque(maxlen=max_position_history))
+        self.velocity_history = defaultdict(lambda: deque(maxlen=max_velocity_history))
+        self.last_alert_time = defaultdict(float)  # Track last alert time per track_id
+        
+        self.min_history_frames = max(3, self.timer.seconds_to_frames(self.velocity_window_sec) + 1)
 
     def _get_bbox_diagonal(self, tlbr: Tuple[float, float, float, float]) -> float:
         """Calculate the diagonal of a bounding box to estimate object size."""
@@ -50,183 +77,312 @@ class SuddenMovementDetector(BaseDetector):
         width = r - l
         height = b - t
         diagonal = np.sqrt(width**2 + height**2)
-        return max(diagonal, 1.0)  # Avoid division by zero
+        return max(diagonal, 1.0)
 
-    def _get_size_normalization_factor(self, bbox_size: float) -> float:
+    def _get_distance_scale(self, bbox_diagonal: float) -> float:
         """
-        Calculate a normalization factor based on bbox size.
-        Smaller objects (closer or smaller) get higher velocity requirements.
-        Larger objects (farther or bigger) get lower velocity requirements.
-        Formula: reference_size / current_size normalizes to reference scale.
+        Scale acceleration threshold based on distance from camera.
+        Far objects (small bbox) need less acceleration to be considered "sudden".
+        Near objects (large bbox) need more acceleration (to avoid jitter false positives).
         """
-        return self.reference_bbox_size / bbox_size
+        if not self.scale_threshold_by_distance:
+            return 1.0
+        
+        # Normalize bbox size to 0-1 range (0=far, 1=near)
+        if bbox_diagonal <= self.far_distance_px:
+            distance_norm = 0.0
+        elif bbox_diagonal >= self.near_distance_px:
+            distance_norm = 1.0
+        else:
+            distance_norm = (bbox_diagonal - self.far_distance_px) / (self.near_distance_px - self.far_distance_px)
+        
+        # Scale factor: far objects use lower threshold (1.0), near objects use higher (distance_scale_factor)
+        scale = 1.0 + distance_norm * (self.distance_scale_factor - 1.0)
+        return scale
 
-    def _get_distance_based_multiplier(self, bbox_size: float) -> float:
-        """
-        Calculate adaptive speed change multiplier based on bbox size.
-        - Smaller bbox (far away): lower multiplier (easier to detect as sudden)
-        - Larger bbox (close): higher multiplier (harder to detect as sudden)
-        This compensates for perspective effects where distant objects appear to move slower.
-        """
-        # Clamp bbox size within configured range
-        clamped_size = max(self.min_bbox_size, min(bbox_size, self.max_bbox_size))
+    def _apply_median_filter(self, values: List[float], window_size: int = 5) -> float:
+        """Apply median filter to reduce noise."""
+        if len(values) < window_size:
+            return np.median(values) if values else 0.0
         
-        # Normalize bbox size to 0-1 range
-        size_normalized = (clamped_size - self.min_bbox_size) / (self.max_bbox_size - self.min_bbox_size)
-        
-        # Calculate multiplier: smaller bbox gets lower multiplier, larger bbox gets higher
-        # Linear interpolation from (base - range) to (base + range)
-        multiplier = self.base_speed_change_multiplier + (size_normalized - 0.5) * 2 * self.multiplier_range
-        
-        return multiplier
+        # Take last N values for median
+        recent_values = list(values)[-window_size:]
+        return np.median(recent_values)
 
-    def _get_distance_based_walking_speed(self, bbox_size: float) -> float:
+    def _calculate_instantaneous_velocity(self, positions: deque, track_id: int) -> Optional[Velocity]:
         """
-        Calculate adaptive minimum walking speed threshold based on bbox size.
-        - Smaller bbox (far away): lower threshold
-        - Larger bbox (close): higher threshold
+        Calculate velocity using recent position history.
+        Uses small time window for instantaneous velocity.
         """
-        # Clamp bbox size within configured range
-        clamped_size = max(self.min_bbox_size, min(bbox_size, self.max_bbox_size))
+        if len(positions) < 2:
+            return None
         
-        # Normalize bbox size to 0-1 range
-        size_normalized = (clamped_size - self.min_bbox_size) / (self.max_bbox_size - self.min_bbox_size)
+        # Get positions within velocity window
+        window_frames = max(2, self.timer.seconds_to_frames(self.velocity_window_sec))
+        recent_positions = list(positions)[-min(window_frames, len(positions)):]
         
-        # Scale threshold: at min bbox 70% of base, at max bbox 130% of base
-        walking_speed = self.base_min_walking_speed * (0.7 + size_normalized * 0.6)
+        if len(recent_positions) < 2:
+            return None
         
-        return walking_speed
+        if self.use_real_world_velocities and len(recent_positions[0]) > 3:
+            # Real-world velocity calculation
+            start_frame, start_x, start_y, start_depth, _ = recent_positions[0]
+            end_frame, end_x, end_y, end_depth, _ = recent_positions[-1]
+            
+            # Check if we have depth and scale normalizer
+            if start_depth and end_depth and self.scale_normalizer:
+                wx1, wy1 = self.scale_normalizer.normalize_position((start_x, start_y), start_depth)
+                wx2, wy2 = self.scale_normalizer.normalize_position((end_x, end_y), end_depth)
+                
+                time_diff = self.timer.frames_to_seconds(end_frame - start_frame)
+                if time_diff <= 0:
+                    return None
+                
+                vel_x = (wx2 - wx1) / time_diff
+                vel_y = (wy2 - wy1) / time_diff
+                return (vel_x, vel_y)
+        
+        # Pixel-based velocity calculation (fallback)
+        start_frame, start_x, start_y, _, _ = recent_positions[0]
+        end_frame, end_x, end_y, _, _ = recent_positions[-1]
+        
+        time_diff = self.timer.frames_to_seconds(end_frame - start_frame)
+        if time_diff <= 0:
+            return None
+        
+        vel_x = (end_x - start_x) / time_diff
+        vel_y = (end_y - start_y) / time_diff
+        
+        return (vel_x, vel_y)
 
-    def _calculate_avg_bbox_size(self, positions: List[Tuple]) -> float:
-        """Calculate average bbox size from position history with bbox data."""
-        if not positions or len(positions[0]) < 5:
-            return self.reference_bbox_size
+    def _calculate_acceleration(self, velocities: deque) -> Optional[float]:
+        """
+        Calculate acceleration magnitude from velocity history.
+        Returns acceleration in appropriate units (px/s² or m/s²).
+        """
+        if len(velocities) < 2:
+            return None
         
-        sizes = []
-        for pos in positions:
-            if len(pos) >= 5:
-                bbox_diag = pos[4]  # bbox_diagonal stored at index 4
-                sizes.append(bbox_diag)
+        # Get recent velocities
+        recent_vels = list(velocities)[-min(5, len(velocities)):]
+        if len(recent_vels) < 2:
+            return None
         
-        return np.mean(sizes) if sizes else self.reference_bbox_size
+        # Calculate frame-to-frame accelerations
+        accelerations = []
+        for i in range(1, len(recent_vels)):
+            prev_vel_x, prev_vel_y = recent_vels[i-1]
+            curr_vel_x, curr_vel_y = recent_vels[i]
+            
+            # Acceleration vector
+            accel_x = curr_vel_x - prev_vel_x
+            accel_y = curr_vel_y - prev_vel_y
+            
+            # Magnitude
+            accel_mag = np.sqrt(accel_x**2 + accel_y**2)
+            accelerations.append(accel_mag)
+        
+        if not accelerations:
+            return None
+        
+        # Use median to reduce noise if enabled
+        if self.use_median_filtering:
+            return self._apply_median_filter(accelerations, min(self.median_window_size, len(accelerations)))
+        else:
+            return np.mean(accelerations)
 
     def analyze(self, tracked_objects: List[TrackedObject]) -> List[DetectionEvent]:
         # Filter to only analyze humans (class 0)
         human_objects = [obj for obj in tracked_objects if obj.get('cls', 0) == 0]
         
-        self._trim_position_history()
-        self._update_position_history(human_objects)
+        # Update position and velocity histories
+        self._update_histories(human_objects)
         
         events = []
         self.debug_overlay = None
         overlay_data = []
+        
+        current_time = self.timer.time()
+        
+        # DEBUG: Print diagnostic info every 30 frames
+        if self.timer.frame % 30 == 0:
+            print(f"\n=== Frame {self.timer.frame} ({current_time:.2f}s) ===")
+            print(f"Tracking {len(human_objects)} people")
+            for track_id in list(self.position_history.keys())[:3]:  # Show first 3
+                pos_count = len(self.position_history[track_id])
+                vel_count = len(self.velocity_history.get(track_id, []))
+                print(f"  Person #{track_id}: {pos_count} positions, {vel_count} velocities")
+        
         for track_id, positions in self.position_history.items():
-            if len(positions) < self.min_positions + self.timer.seconds_to_frames(self.grace_period_sec):
+            # Need minimum history for reliable detection
+            if len(positions) < self.min_history_frames:
                 continue
             
-            _, last_x, last_y, _, _ = positions[-1]
-            normal_velocity, sudden_velocity, velocity_difference = self._calculate_velocities(track_id, positions)
-            overlay_data.append((sudden_velocity, normal_velocity, last_x, last_y))
-
-            # Calculate speeds (magnitude of velocity vectors)
-            normal_speed = (normal_velocity[0]**2 + normal_velocity[1]**2)**0.5
-            sudden_speed = (sudden_velocity[0]**2 + sudden_velocity[1]**2)**0.5
+            # Check cooldown period
+            if current_time - self.last_alert_time.get(track_id, 0) < self.cooldown_sec:
+                continue
             
-            # Calculate size normalization factor
-            avg_bbox_size = self._calculate_avg_bbox_size(positions)
-            size_norm_factor = self._get_size_normalization_factor(avg_bbox_size)
+            # Calculate current velocity
+            current_velocity = self._calculate_instantaneous_velocity(positions, track_id)
+            if current_velocity is None:
+                continue
             
-            # Get adaptive thresholds based on bbox size (distance from camera)
-            adaptive_speed_multiplier = self._get_distance_based_multiplier(avg_bbox_size)
-            adaptive_walking_speed = self._get_distance_based_walking_speed(avg_bbox_size)
+            # Store velocity in history
+            self.velocity_history[track_id].append(current_velocity)
             
-            # Normalize speeds based on bbox size
-            if self.use_size_normalization:
-                normal_speed_normalized = normal_speed * size_norm_factor
-                sudden_speed_normalized = sudden_speed * size_norm_factor
-            else:
-                normal_speed_normalized = normal_speed
-                sudden_speed_normalized = sudden_speed
+            # Need at least 2 velocities to calculate acceleration
+            if len(self.velocity_history[track_id]) < 2:
+                continue
             
-            # Determine speed unit
+            # Calculate acceleration
+            acceleration = self._calculate_acceleration(self.velocity_history[track_id])
+            if acceleration is None:
+                continue
+            
+            # Get current speed and position
+            vel_x, vel_y = current_velocity
+            current_speed = np.sqrt(vel_x**2 + vel_y**2)
+            
+            _, last_x, last_y, _, bbox_diagonal = positions[-1]
+            
+            # Determine thresholds based on mode
             if self.use_real_world_velocities:
-                min_speed = self.min_detectable_speed_mps
+                speed_threshold = self.min_speed_threshold_mps
+                accel_threshold = self.acceleration_threshold_mps2
                 speed_unit = "m/s"
+                accel_unit = "m/s²"
             else:
-                min_speed = self.min_detectable_speed
+                speed_threshold = self.min_speed_threshold
+                accel_threshold = self.acceleration_threshold
                 speed_unit = "px/s"
+                accel_unit = "px/s²"
             
-            # Detect sudden movement: adaptive speed change based on bbox size
-            # Only trigger if normal speed is above minimum detectable threshold
-            is_sudden = False
-            confidence = 0.0
-            description = ""
+            # Scale threshold by distance if enabled
+            distance_scale = self._get_distance_scale(bbox_diagonal)
+            scaled_threshold = accel_threshold * distance_scale
             
-            if normal_speed_normalized > min_speed:
-                # Compare sudden speed to normal speed
-                speed_ratio = sudden_speed_normalized / normal_speed_normalized
-                is_sudden = speed_ratio >= adaptive_speed_multiplier
+            # DEBUG: Print detailed info for each person every 30 frames
+            if self.timer.frame % 30 == 0:
+                print(f"\n  Person #{track_id} Analysis:")
+                print(f"    Speed: {current_speed:.1f} {speed_unit} (min: {speed_threshold:.1f})")
+                print(f"    Acceleration: {acceleration:.1f} {accel_unit}")
+                print(f"    Threshold: {scaled_threshold:.1f} {accel_unit} (base: {accel_threshold}, scale: {distance_scale:.2f})")
+                print(f"    Bbox diagonal: {bbox_diagonal:.1f}px")
+                print(f"    Would detect: {acceleration > scaled_threshold and current_speed >= speed_threshold}")
+            
+            # Ignore very low speeds (stationary/minimal movement)
+            if current_speed < speed_threshold:
+                if self.timer.frame % 30 == 0:
+                    print(f"    ❌ SKIPPED: Speed too low ({current_speed:.1f} < {speed_threshold:.1f})")
+                continue
+            
+            # Detect sudden movement: acceleration exceeds threshold
+            is_sudden = acceleration > scaled_threshold
+            
+            if is_sudden:
+                # Calculate confidence based on how much threshold was exceeded
+                confidence = min(1.0, (acceleration - scaled_threshold) / scaled_threshold)
                 
-                if is_sudden:
-                    confidence = min(1.0, (speed_ratio - adaptive_speed_multiplier) / adaptive_speed_multiplier)
-                    description = f"Person#{track_id} has accelerated suddenly ({speed_ratio:.2f}x speed increase from {normal_speed_normalized:.1f}{speed_unit} to {sudden_speed_normalized:.1f}{speed_unit})."
-            elif sudden_speed_normalized > adaptive_walking_speed and normal_speed_normalized <= min_speed:
-                # Object started moving from near-stationary into walking/running speed
-                is_sudden = True
-                confidence = min(1.0, sudden_speed_normalized / adaptive_walking_speed)
-                description = f"Person#{track_id} has started moving suddenly ({sudden_speed_normalized:.1f}{speed_unit})."
-
-            if is_sudden:                
+                description = (
+                    f"Person#{track_id} sudden acceleration detected "
+                    f"({acceleration:.1f}{accel_unit}, threshold: {scaled_threshold:.1f}{accel_unit}, "
+                    f"speed: {current_speed:.1f}{speed_unit})."
+                )
+                
+                # Print detection immediately
+                print(f"\n🚨 SUDDEN MOVEMENT DETECTED at frame {self.timer.frame}!")
+                print(f"   {description}")
+                
+                # Record alert time
+                self.last_alert_time[track_id] = current_time
+                
+                overlay_data.append((last_x, last_y, acceleration, scaled_threshold))
+                
                 events.append(DetectionEvent(
                     event_type=EventType.SUDDEN_MOVEMENT.value,
                     confidence=confidence,
                     track_ids=[track_id],
                     description=description,
-                    detected=is_sudden,
-                    timestamp=self.timer.time(),
+                    detected=True,
+                    timestamp=current_time,
                     metadata={
-                        'sudden_velocity': sudden_velocity,
-                        'normal_velocity': normal_velocity,
-                        'velocity_difference': velocity_difference,
-                        'sudden_speed': sudden_speed,
-                        'normal_speed': normal_speed,
-                        'sudden_speed_normalized': sudden_speed_normalized,
-                        'normal_speed_normalized': normal_speed_normalized,
-                        'speed_ratio': sudden_speed_normalized / max(normal_speed_normalized, min_speed),
-                        'avg_bbox_size': avg_bbox_size,
-                        'size_norm_factor': size_norm_factor,
-                        'adaptive_speed_multiplier': adaptive_speed_multiplier,
-                        'adaptive_walking_speed': adaptive_walking_speed,
+                        'acceleration': acceleration,
+                        'acceleration_threshold': scaled_threshold,
+                        'base_threshold': accel_threshold,
+                        'distance_scale': distance_scale,
+                        'current_speed': current_speed,
+                        'current_velocity': current_velocity,
+                        'bbox_diagonal': bbox_diagonal,
                         'speed_unit': speed_unit,
+                        'accel_unit': accel_unit,
                         'use_real_world_velocities': self.use_real_world_velocities,
-                        'use_size_normalization': self.use_size_normalization,
                         'position_count': len(positions),
+                        'velocity_count': len(self.velocity_history[track_id]),
+                    }
+                ))
+            elif self.timer.frame % 30 == 0 and acceleration > 0:
+                print(f"    ℹ️  Close but not detected: {acceleration:.1f} vs {scaled_threshold:.1f} {accel_unit}")
+            
+            if is_sudden:
+                # Calculate confidence based on how much threshold was exceeded
+                confidence = min(1.0, (acceleration - scaled_threshold) / scaled_threshold)
+                
+                description = (
+                    f"Person#{track_id} sudden acceleration detected "
+                    f"({acceleration:.1f}{accel_unit}, threshold: {scaled_threshold:.1f}{accel_unit}, "
+                    f"speed: {current_speed:.1f}{speed_unit})."
+                )
+                
+                # Record alert time
+                self.last_alert_time[track_id] = current_time
+                
+                overlay_data.append((last_x, last_y, acceleration, scaled_threshold))
+                
+                events.append(DetectionEvent(
+                    event_type=EventType.SUDDEN_MOVEMENT.value,
+                    confidence=confidence,
+                    track_ids=[track_id],
+                    description=description,
+                    detected=True,
+                    timestamp=current_time,
+                    metadata={
+                        'acceleration': acceleration,
+                        'acceleration_threshold': scaled_threshold,
+                        'base_threshold': accel_threshold,
+                        'distance_scale': distance_scale,
+                        'current_speed': current_speed,
+                        'current_velocity': current_velocity,
+                        'bbox_diagonal': bbox_diagonal,
+                        'speed_unit': speed_unit,
+                        'accel_unit': accel_unit,
+                        'use_real_world_velocities': self.use_real_world_velocities,
+                        'position_count': len(positions),
+                        'velocity_count': len(self.velocity_history[track_id]),
                     }
                 ))
         
+        # Create debug overlay function
         def debug_overlay(frame: MatLike) -> MatLike:
-            velocity_scale = 1.0
             overlay = frame.copy()
             
-            for sudden_velocity, normal_velocity, x, y in overlay_data:
+            for x, y, accel, threshold in overlay_data:
                 center = (int(x), int(y))
-                normal_tip = (int(x + normal_velocity[0]*velocity_scale), int(y + normal_velocity[1]*velocity_scale))
-                sudden_tip = (int(x + sudden_velocity[0]*velocity_scale), int(y + sudden_velocity[1]*velocity_scale))
                 
-                # Draw circle around object with sudden movement
-                circle_radius = 40
-                cv2.circle(overlay, center, circle_radius, (0, 0, 255), 3)
+                # Draw pulsing circle around object
+                circle_radius = 50
+                cv2.circle(overlay, center, circle_radius, (0, 0, 255), 4)
+                cv2.circle(overlay, center, circle_radius - 10, (0, 0, 255), 2)
                 
-                # Draw "SUDDEN MOVEMENT" label above the circle
+                # Draw "SUDDEN MOVEMENT" label
                 label_text = "SUDDEN MOVEMENT"
                 font = cv2.FONT_HERSHEY_SIMPLEX
-                font_scale = 0.6
+                font_scale = 0.7
                 font_thickness = 2
                 text_size = cv2.getTextSize(label_text, font, font_scale, font_thickness)[0]
                 text_x = center[0] - text_size[0] // 2
-                text_y = center[1] - circle_radius - 10
+                text_y = center[1] - circle_radius - 15
                 
-                # Draw background rectangle for text visibility
+                # Background rectangle
                 cv2.rectangle(overlay, 
                              (text_x - 5, text_y - text_size[1] - 5),
                              (text_x + text_size[0] + 5, text_y + 5),
@@ -234,40 +390,39 @@ class SuddenMovementDetector(BaseDetector):
                 cv2.putText(overlay, label_text, (text_x, text_y),
                            font, font_scale, (255, 255, 255), font_thickness)
                 
-                # Draw velocity vectors
-                cv2.arrowedLine(overlay, center, sudden_tip,
-                                (0, 0, 255), 2, tipLength=0.3)
-                cv2.arrowedLine(overlay, center, normal_tip,
-                                (0, 255, 0), 2, tipLength=0.3)
-                cv2.arrowedLine(overlay, normal_tip, sudden_tip,
-                                (255, 0, 0), 2, tipLength=0.3)
+                # Draw acceleration info
+                accel_text = f"Accel: {accel:.1f}"
+                accel_text_size = cv2.getTextSize(accel_text, font, 0.5, 1)[0]
+                accel_x = center[0] - accel_text_size[0] // 2
+                accel_y = center[1] + circle_radius + 25
+                cv2.putText(overlay, accel_text, (accel_x, accel_y),
+                           font, 0.5, (0, 0, 255), 2)
             
-            alpha = 0.3
+            alpha = 0.4
             cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0, frame)
             return frame
-        self.debug_overlay = debug_overlay
+        
+        self.debug_overlay = debug_overlay if overlay_data else None
             
         return events
     
-    def _trim_position_history(self):
-        cutoff_frame = self.timer.frame - self.timer.seconds_to_frames(
-            self.normal_window_sec + self.sudden_window_sec + self.grace_period_sec
-        )
-        for track_id in self.position_history:
-            self.position_history[track_id] = [
-                pos for pos in self.position_history[track_id]
-                if pos[0] >= cutoff_frame  # pos[0] is frame number
-            ]
-    
-    def _update_position_history(self, tracked_objects: List[TrackedObject]):
+    def _update_histories(self, tracked_objects: List[TrackedObject]):
+        """Update position and velocity histories for all tracked objects."""
+        current_frame = self.timer.frame
+        
+        # Track which IDs are still active
+        active_ids = set()
+        
         for tracked_object in tracked_objects:
             track_id = int(tracked_object['track_id'])
+            active_ids.add(track_id)
+            
             tlbr = tracked_object["tlbr"]
             t, l, b, r = tlbr
             x = (l + r) / 2
             y = (t + b) / 2
             
-            # Calculate bbox diagonal for size normalization
+            # Calculate bbox diagonal
             bbox_diagonal = self._get_bbox_diagonal(tlbr)
             
             # Get depth estimate if available
@@ -275,66 +430,18 @@ class SuddenMovementDetector(BaseDetector):
             if self.use_real_world_velocities and self.depth_estimator:
                 depth_est = self.get_depth_estimate(tracked_object)
             
-            self.position_history[track_id].append((self.timer.frame, x, y, depth_est, bbox_diagonal))
-    
-    def _calculate_velocities(self, track_id: int, positions: List[Tuple]) -> Tuple[Velocity, Velocity, Velocity]:
-        sudden_frames = self.timer.seconds_to_frames(self.sudden_window_sec)
+            self.position_history[track_id].append((current_frame, x, y, depth_est, bbox_diagonal))
         
-        normal_positions = positions[:-sudden_frames] if len(positions) > sudden_frames else positions[:len(positions)//2]
-        sudden_positions = positions[-sudden_frames:] if len(positions) > sudden_frames else positions[len(positions)//2:]
-        
-        normal_velocity = self._calculate_velocity(track_id, normal_positions)
-        sudden_velocity = self._calculate_velocity(track_id, sudden_positions)
-        
-        velocity_difference = (sudden_velocity[0] - normal_velocity[0],
-                            sudden_velocity[1] - normal_velocity[1])
-        
-        return normal_velocity, sudden_velocity, velocity_difference
-        
-    def _calculate_velocity(self, track_id: int, positions: List[Tuple]) -> Tuple[float, float]:
-        if len(positions) < 2:
-            return (0.0, 0.0)
-        
-        if self.use_real_world_velocities and len(positions[0]) > 3:
-            # Calculate velocity in world coordinates
-            world_positions = []
-            timestamps = []
-            
-            for frame, x, y, depth_est, _ in positions:
-                timestamps.append(self.timer.frames_to_seconds(frame))
-                if depth_est and self.scale_normalizer:
-                    wx, wy = self.scale_normalizer.normalize_position((x, y), depth_est)
-                    world_positions.append((wx, wy))
-                else:
-                    # Fallback to pixel coordinates
-                    world_positions.append((x, y))
-            
-            # Calculate velocity from world positions
-            start_time = timestamps[0]
-            end_time = timestamps[-1]
-            time_diff = end_time - start_time
-            
-            if time_diff <= 0:
-                return (0.0, 0.0)
-                
-            start_pos = world_positions[0]
-            end_pos = world_positions[-1]
-            
-            vel_x = (end_pos[0] - start_pos[0]) / time_diff
-            vel_y = (end_pos[1] - start_pos[1]) / time_diff
-            
-            return (vel_x, vel_y)
-        else:
-            # Calculate velocity in pixel coordinates
-            start_frame, start_x, start_y, _, _ = positions[0]
-            end_frame, end_x, end_y, _, _ = positions[-1]
-            
-            frame_diff = max(1, end_frame - start_frame)
-            time_diff = self.timer.frames_to_seconds(frame_diff)
-            dx = end_x - start_x
-            dy = end_y - start_y
-
-            vel_x = dx / time_diff if time_diff > 0 else 0
-            vel_y = dy / time_diff if time_diff > 0 else 0
-            
-            return (vel_x, vel_y)
+        # Clean up old tracks (not seen for a while)
+        cleanup_threshold_frames = self.timer.seconds_to_frames(1.0)  # 1 second of inactivity
+        inactive_ids = [tid for tid in self.position_history.keys() if tid not in active_ids]
+        for tid in inactive_ids:
+            # Only remove if haven't seen for multiple frames
+            if tid in self.position_history and len(self.position_history[tid]) > 0:
+                last_frame = self.position_history[tid][-1][0]
+                if current_frame - last_frame > cleanup_threshold_frames:
+                    del self.position_history[tid]
+                    if tid in self.velocity_history:
+                        del self.velocity_history[tid]
+                    if tid in self.last_alert_time:
+                        del self.last_alert_time[tid]
