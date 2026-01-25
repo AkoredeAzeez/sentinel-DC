@@ -1,11 +1,11 @@
 ```mermaid
 graph TD
     %% Styling
-    classDef config fill:#f9f,stroke:#333,stroke-width:2px;
-    classDef process fill:#e1f5fe,stroke:#0277bd,stroke-width:2px;
-    classDef decision fill:#fff9c4,stroke:#fbc02d,stroke-width:2px;
-    classDef storage fill:#e0e0e0,stroke:#333,stroke-width:1px,stroke-dasharray: 5 5;
-    classDef external fill:#dcedc8,stroke:#558b2f,stroke-width:2px;
+    classDef config fill:#f9f,stroke:#333,stroke-width:2px,color:#000;
+    classDef process fill:#e1f5fe,stroke:#0277bd,stroke-width:2px,color:#000;
+    classDef decision fill:#fff9c4,stroke:#fbc02d,stroke-width:2px,color:#000;
+    classDef storage fill:#e0e0e0,stroke:#333,stroke-width:1px,stroke-dasharray: 5 5,color:#000;
+    classDef external fill:#dcedc8,stroke:#558b2f,stroke-width:2px,color:#000;
 
     %% --- INITIALIZATION PHASE ---
     subgraph Init [Initialization Phase]
